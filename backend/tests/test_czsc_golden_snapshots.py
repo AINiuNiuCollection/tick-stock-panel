@@ -169,3 +169,54 @@ def test_golden_fz30_has_no_trend_or_second_points():
     got = _replay(snapshot)
     bad = [p for p in got if p.type in ("B1", "S1", "B2", "S2")]
     assert bad == [], f"盘整背驰低点被误判为一/二类点: {[(p.dt, p.type) for p in bad]}"
+
+
+def _make_bi(sdt: datetime, edt: datetime, direction: str) -> Bi:
+    return Bi(
+        sdt=sdt, edt=edt, range_sdt=sdt, range_edt=edt,
+        direction=direction, raw_direction=direction,
+        high=10.0, low=9.0, length=5, power=None,
+        start_mark="top" if direction == "down" else "bottom",
+        end_mark="bottom" if direction == "down" else "top",
+        start_price=10.0, end_price=9.0,
+    )
+
+
+def test_bs_point_reports_actual_macd_area_mode_after_warmup_fallback():
+    """暖机兜底时 BsPoint.macd_area_mode 须反映实际口径, 不能沿用配置的 split。
+
+    回归: 早期 _make_bs_point 固定用配置 mode, 丢弃 div["macd_area_mode_used"],
+    暖机期 (切片 MACD 柱全为 None) 实际切到 total_abs, 但前端"面积口径"列仍显示
+    split, 会误导用户以为面积算法没变。
+    """
+    from app.custom.czsc.domain.bs_points import _make_bs_point
+    from app.custom.czsc.domain.divergence import check_trend_divergence
+
+    a_bi = _make_bi(datetime(2025, 1, 1), datetime(2025, 1, 10), "down")
+    c_bi = _make_bi(datetime(2025, 1, 11), datetime(2025, 1, 20), "down")
+
+    # 全为 None 的 MACD 柱 → 触发 split→total_abs 暖机兜底
+    dts = [f"2025-01-{d:02d} 00:00:00" for d in range(1, 21)]
+    macd_out = [MacdPoint(dt=d, dif=None, dea=None, macd=None) for d in dts]
+    dt_index = DtIndex(dts)
+
+    div = check_trend_divergence(
+        a_bi, c_bi, macd_out, dt_index, "split",
+        use_dif=True, use_macd_area=True,
+    )
+    assert div["macd_area_mode_used"] == "split→total_abs(暖机兜底)"
+
+    bp = _make_bs_point(c_bi, "B1", "买", -1, div, "split")
+    assert bp.macd_area_mode == "split→total_abs(暖机兜底)", (
+        f"面积口径应反映实际兜底口径, 实际为: {bp.macd_area_mode}"
+    )
+
+    # 无 macd_area_mode_used 键的结构定义 div → 回退配置口径
+    structural = {
+        "macd_area_prev": None, "macd_area_cur": None,
+        "dif_peak_prev": None, "dif_peak_cur": None,
+        "dea_peak_prev": None, "dea_peak_cur": None,
+        "divergence_pass": [], "divergence_type": "B3(位置成立;无进入段参照)",
+    }
+    bp2 = _make_bs_point(c_bi, "B3", "买", 0, structural, "split")
+    assert bp2.macd_area_mode == "split"

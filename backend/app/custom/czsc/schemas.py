@@ -98,10 +98,11 @@ class BsPointItem(BaseModel):
         B2/S2 — 盘整背驰 (a 段 vs c 段, 围绕 B1/S1 前中枢)
         B3/S3 — 盘整背驰 (A 段=中枢进入段 vs C 段=离开段, C 段突破中枢)
 
-    macd_area_mode 取值 (与后端 _identify_bs_points 配置一致):
+    macd_area_mode 取值 (反映**实际计算口径**, 可能因暖机兜底与配置不同):
         'split'     — 红绿柱分计 (默认; 下跌笔只计绿柱面积, 上涨笔只计红柱面积)
         'total_abs' — 笔区间内 Σ|hist| (含红绿柱)
         'dif_dea'   — 两次金叉/死叉之间 Σ|DIF-DEA| (对齐 czsc tas_macd_bs1 口径)
+        'split→total_abs(暖机兜底)' — 配置为 split 但切片全为 None 时, 实际用 total_abs 重算
     """
     dt: str
     type: str                       # B1/B2/B3/S1/S2/S3

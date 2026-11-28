@@ -141,7 +141,10 @@ def _make_bs_point(
         dea_peak_cur=div["dea_peak_cur"],
         divergence_type=div["divergence_type"],
         divergence_pass=div["divergence_pass"],
-        macd_area_mode=macd_area_mode,
+        # 用实际计算口径而非配置口径: split 暖机兜底时会切到 total_abs,
+        # div["macd_area_mode_used"] 记录真实口径 (如 "split→total_abs(暖机兜底)")。
+        # 无该键 (结构定义/三买位置点无进入段参照) 时回退配置口径。
+        macd_area_mode=div.get("macd_area_mode_used") or macd_area_mode,
         sublevel_verified=sublevel_verified,
     )
 
