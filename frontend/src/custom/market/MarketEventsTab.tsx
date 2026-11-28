@@ -6,8 +6,8 @@
  * 数据: /api/market/events (P3 §2.2 统计) + /api/market/events/series (迷你路径)。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { ExternalLink, GripHorizontal, Loader2, Maximize2, Minimize2 } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ExternalLink, GripHorizontal, Loader2, Maximize2, Minimize2, RefreshCw } from 'lucide-react'
 import {
   api,
   type MarketEventAggregateRow,
@@ -40,9 +40,33 @@ function useEscHandler(onEsc: () => void) {
 }
 
 export function MarketEventsTab() {
+  const qc = useQueryClient()
   const [category, setCategory] = useState<string>('')
   const [statusFilter, setStatusFilter] = useState<string>('') // ''=全部含draft
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshMsg, setRefreshMsg] = useState<string | null>(null)
+
+  // 手动抓取最新政策事件 (与每日凌晨自动任务同一后端逻辑): 只新增 draft 候选,
+  // 不覆盖人工修改; 完成后刷新事件列表与总览旗标。
+  const refreshEvents = useCallback(async () => {
+    setRefreshing(true)
+    setRefreshMsg(null)
+    try {
+      const r = await api.marketEventsRefresh()
+      await qc.invalidateQueries({ queryKey: ['market-events'] })
+      await qc.invalidateQueries({ queryKey: ['market-overview'] })
+      setRefreshMsg(
+        r.fetched === 0
+          ? '本次未抓到新的政策类快讯'
+          : `新增 ${r.added} 条待审核, 跳过已存在 ${r.skipped} 条`,
+      )
+    } catch (e) {
+      setRefreshMsg(`更新失败: ${e instanceof Error ? e.message : '未知错误'}`)
+    } finally {
+      setRefreshing(false)
+    }
+  }, [qc])
 
   // ---- 图表面板全屏 (Fullscreen API, 与缠论页同模式) ----
   const fsPanelRef = useRef<HTMLDivElement>(null)
@@ -178,6 +202,17 @@ export function MarketEventsTab() {
               {label}
             </FilterChip>
           ))}
+          <button
+            type="button"
+            onClick={refreshEvents}
+            disabled={refreshing}
+            title="抓取东财快讯生成待审核候选 (每日凌晨也会自动更新)"
+            className="ml-3 inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted hover:text-foreground hover:border-accent disabled:opacity-50"
+          >
+            {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            {refreshing ? '抓取中…' : '更新数据'}
+          </button>
+          {refreshMsg && <span className="text-[11px] text-muted">{refreshMsg}</span>}
           {data && (
             <span className="ml-auto text-xs text-muted">
               共 {data.counts.total} 条 · 进统计 {data.counts.countable} · 待审核{' '}

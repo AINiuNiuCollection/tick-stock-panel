@@ -886,6 +886,29 @@ def _push_phase_change_alert(data_dir) -> None:
     logger.info("phase change alert: %s (severity=%s)", msg, severity)
 
 
+EVENTS_REFRESH_JOB_ID = "policy_events_refresh"
+
+
+def _refresh_policy_events() -> None:
+    """每日凌晨抓取东财快讯 → draft 增量合并 (软失败, 不影响调度器主循环)。
+
+    与 /api/market/events/refresh 按钮共用同一抓取器与合并逻辑; 只新增 draft
+    候选, 不覆盖人工已确认/已修改条目。
+    """
+    try:
+        from app.custom.market.events import merge_fetched
+        from app.custom.market.fetcher import fetch_policy_drafts
+
+        drafts = fetch_policy_drafts()
+        added, skipped = merge_fetched(Path(settings.data_dir), drafts)
+        logger.info(
+            "scheduled policy events refresh: fetched=%d added=%d skipped=%d",
+            len(drafts), added, len(skipped),
+        )
+    except Exception as e:
+        logger.warning("scheduled policy events refresh failed (soft): %s", e)
+
+
 def _run_tracked(fn, job_label: str) -> bool:
     """调度触发时包装 JobStore 跟踪，确保同步历史有记录。
 
@@ -1230,6 +1253,61 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
                             hour=sched["hour"], minute=sched["minute"],
                             timezone="Asia/Shanghai"),
         id="daily_pipeline",
+        misfire_grace_time=3600,
+        replace_existing=True,
+    )
+
+    # 每日 17:00 核心指数日K同步 — 独立于盘后管道, 保证大盘研究/总览数据每日更新。
+    # 只拉核心四只指数 (CORE_INDEX_SYMBOLS), 增量起点=本地 enriched 最新日期。
+    def _index_refresh_task(on_progress=None):
+        emit = on_progress or _noop
+        from app.services.index_const import CORE_INDEX_SYMBOLS
+
+        app_state = _get_app_state()
+        capset_live = getattr(app_state, "capabilities", None) or capset
+        if not capset_live.has(Cap.KLINE_DAILY_BATCH):
+            logger.info("index daily refresh skipped: no KLINE_DAILY_BATCH")
+            emit("sync_index", 100, "无指数日K拉取能力, 已跳过")
+            return {"index_daily_rows": 0, "skipped": True}
+
+        from datetime import date, datetime, timedelta
+
+        index_dir = repo.store.data_dir / "kline_index_enriched"
+        index_dates = sorted(
+            d.name[5:] for d in index_dir.glob("date=*")
+            if d.is_dir() and d.name.startswith("date=")
+        ) if index_dir.exists() else []
+        today = date.today()
+        start = date.fromisoformat(index_dates[-1]) if index_dates else today - timedelta(days=365)
+        emit("sync_index", 0, f"指数日K同步 [{start} ~ {today}]…")
+        rows = index_sync.sync_and_persist_index_daily(
+            repo,
+            capset_live,
+            start_date=datetime.combine(start, datetime.min.time()),
+            end_date=datetime.combine(today, datetime.min.time()),
+            symbols_override=list(CORE_INDEX_SYMBOLS),
+        )
+        repo.refresh_index_views()
+        _invalidate("index_daily")
+        _invalidate("index_enriched")
+        emit("done", 100, f"指数日K同步完成,{rows} 行")
+        return {"index_daily_rows": rows}
+
+    scheduler.add_job(
+        lambda: _run_tracked(_index_refresh_task, "index_daily_refresh"),
+        trigger=CronTrigger(day_of_week="mon-fri",
+                            hour=17, minute=0,
+                            timezone="Asia/Shanghai"),
+        id="index_daily_refresh",
+        misfire_grace_time=3600,
+        replace_existing=True,
+    )
+
+    # 每日凌晨: 政策事件自动抓取 (与页面「更新数据」按钮同一抓取/合并逻辑)
+    scheduler.add_job(
+        _refresh_policy_events,
+        trigger=CronTrigger(hour=0, minute=5, timezone="Asia/Shanghai"),
+        id=EVENTS_REFRESH_JOB_ID,
         misfire_grace_time=3600,
         replace_existing=True,
     )

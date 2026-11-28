@@ -94,7 +94,7 @@ export function MiniPathChart({ height = 220, lines, showLegend = false }: Props
           return `<div style="max-width:320px"><b>T${xs0}</b>${rows.length ? '' : ' <span style="color:#999">无数据</span>'}<div style="margin-top:2px">${rows.join('')}</div></div>`
         },
       },
-      legend: showLegend ? { bottom: 0, textStyle: { fontSize: 10 } } : undefined,
+      legend: showLegend ? { bottom: 0, textStyle: { fontSize: 10, color: '#fff' } } : undefined,
       grid: { left: 8, right: 12, top: 12, bottom: showLegend ? 40 : 24, containLabel: true },
       xAxis: {
         type: 'category',

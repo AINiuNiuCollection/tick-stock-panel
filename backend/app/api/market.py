@@ -21,7 +21,6 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import polars as pl
-
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -33,15 +32,18 @@ from app.custom.market.backtest import (
     ExitSpec,
     run_backtest,
 )
-from app.custom.market.data import load_etf_daily, load_index_daily
 from app.custom.market.bi_context import bi_directions_for, current_bi_direction
-from app.custom.market.event_series import series_from_dfs
-from app.custom.market.event_stats import aggregate, compute_events_stats
-from app.custom.market.optimizer import optimize_grid
 from app.custom.market.breadth import (
     compute_breadth as _compute_breadth,
+)
+from app.custom.market.breadth import (
     load_breadth as _load_breadth,
 )
+from app.custom.market.data import load_etf_daily, load_index_daily
+from app.custom.market.event_series import series_from_dfs
+from app.custom.market.event_stats import aggregate, compute_events_stats
+from app.custom.market.fetcher import fetch_policy_drafts
+from app.custom.market.optimizer import optimize_grid
 from app.custom.market.stats.registry import REGISTRY, describe_modules
 
 logger = logging.getLogger(__name__)
@@ -297,13 +299,50 @@ def list_events(
     }
 
 
+@router.post("/events/refresh")
+def refresh_events(pages: int = 40, since_days: int = 7):
+    """抓取东财快讯 → 关键词过滤 → draft 增量合并 (页面按钮 / 每日凌晨任务共用)。
+
+    抓取只产出 status=draft 候选, 不覆盖人工已修改条目; 统计层仍只认
+    approved+major+有 source。返回本次抓取候选数与新增/跳过条数。
+    """
+    if not (1 <= pages <= 200):
+        raise HTTPException(400, "pages 需在 1..200")
+    if not (1 <= since_days <= 60):
+        raise HTTPException(400, "since_days 需在 1..60")
+    try:
+        drafts = fetch_policy_drafts(pages=pages, since_days=since_days)
+    except Exception as exc:
+        raise HTTPException(502, f"抓取政策事件失败: {exc}") from exc
+    added, skipped = events_store.merge_fetched(_data_root(), drafts)
+    logger.info(
+        "policy events refresh: fetched=%d added=%d skipped=%d",
+        len(drafts), added, len(skipped),
+    )
+    return {"fetched": len(drafts), "added": added, "skipped": len(skipped)}
+
+
 @router.get("/overview")
-def market_overview(index_symbol: str = "000001.SH"):
+def market_overview(
+    index_symbol: str = "000001.SH",
+    year: int | None = None,
+    all_history: bool = False,
+):
     """Tab 0 总览仪表盘快照 (设计 §1.1) — 只呈现状态与统计事实, 零预测性文字。
 
     范围 (P4): 价格状态 / MA20 连续天数 / 量能水位 / 日线缠论笔方向 /
     未来 7 天固定日历 / 信号模块注册表。多级别缠论快照与宽度快照留后续。
+
+    图表窗口 (year/all_history, 缺省=近250日, 保持既有契约):
+      - year=YYYY: 只展示该自然年 K 线, 均线用该年之前的历史数据暖机;
+      - all_history=true: 从本地数据最早日起的全历史;
+      - 缺省: 最近 250 个交易日。
+    快照卡片 (price/ma20_streak/volume/czsc) 始终按最新交易日口径, 不随窗口变化。
     """
+    if year is not None and all_history:
+        raise HTTPException(400, "year 与 all_history 不能同时指定")
+    if year is not None and not (1990 <= year <= 2100):
+        raise HTTPException(400, "year 需在 1990..2100")
     kline = load_index_daily(index_symbol, _FULL_START, _FULL_END)
     if kline.is_empty():
         raise HTTPException(404, f"本地无指数 {index_symbol} 日K数据")
@@ -360,14 +399,33 @@ def market_overview(index_symbol: str = "000001.SH"):
         if today <= c.date <= horizon
     ]
 
-    # 近250日图表序列 (v3-④ 总览图表化): OHLC + MA20/60 + 5日均额 + 窗口内事件旗标
-    win = kline.with_columns(
+    # 图表窗口 (v3-④ 总览图表化): OHLC + MA20/60 + 5日均额 + 窗口内事件旗标。
+    # 均线先在全历史上滚动计算, 再按窗口裁剪 — 选某年时用该年之前的数据暖机,
+    # 不出现"年初 20/60 根均线为空"的截断偏差。
+    full = kline.with_columns(
         pl.col("close").rolling_mean(20).alias("ma20"),
         pl.col("close").rolling_mean(60).alias("ma60"),
         pl.col("amount").rolling_mean(5).alias("amt5"),
-    ).tail(250)
+    )
+    if all_history:
+        win = full
+        scope = "all"
+        scope_year = None
+    elif year is not None:
+        win = full.filter(
+            (pl.col("date") >= date(year, 1, 1)) & (pl.col("date") <= date(year, 12, 31))
+        )
+        if win.is_empty():
+            raise HTTPException(404, f"{index_symbol} 在 {year} 年无日K数据")
+        scope = "year"
+        scope_year = year
+    else:
+        win = full.tail(250)
+        scope = "recent250"
+        scope_year = None
     win_dates = win["date"].to_list()
     win_start = win_dates[0]
+    win_end = win_dates[-1]
 
     def _f(v) -> float | None:
         return None if v is None else round(float(v), 4)
@@ -385,9 +443,13 @@ def market_overview(index_symbol: str = "000001.SH"):
         "event_flags": [
             {"date": e.date.isoformat(), "title": e.title, "category": e.category}
             for e in events_store.load_events(_data_root())
-            if events_store.is_countable(e) and e.date >= win_start
+            if events_store.is_countable(e) and win_start <= e.date <= win_end
         ],
     }
+
+    first_year = kline["date"].min().year
+    last_year = kline["date"].max().year
+    available_years = list(range(last_year, first_year - 1, -1))
 
     return {
         "index_symbol": index_symbol,
@@ -410,6 +472,13 @@ def market_overview(index_symbol: str = "000001.SH"):
         },
         "upcoming": upcoming,
         "modules": describe_modules(),
+        "scope": scope,
+        "year": scope_year,
+        "available_years": available_years,
+        "chart_window": {
+            "start": win_start.isoformat(),
+            "end": win_end.isoformat(),
+        },
         "chart": chart,
     }
 

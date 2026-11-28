@@ -6,7 +6,7 @@
  *          ②量能水位走势 (额+5日均额线)  ③MA20 偏离走势 (%)
  * 文字压缩为底部小卡: 当前状态 / 缠论快照 / 临近事件 / 信号模块。
  */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as echarts from 'echarts'
 import { useQuery } from '@tanstack/react-query'
 import { CalendarDays, Gauge, Loader2, TrendingDown, TrendingUp } from 'lucide-react'
@@ -68,6 +68,11 @@ function useChart(option: echarts.EChartsCoreOption, deps: unknown[], height: nu
   return <div ref={ref} style={{ height, width: '100%' }} />
 }
 
+/** 全历史视图初始只显示最近 250 根, 避免 30+ 年 K 线挤成一团; 年份/近250日视图不缩放。 */
+function defaultZoom(dates: string[]): { start: number; end: number } {
+  return { start: dates.length > 250 ? (1 - 250 / dates.length) * 100 : 0, end: 100 }
+}
+
 function PriceChart({ data, height = 360 }: { data: MarketOverviewResponse; height?: number }) {
   const c = data.chart
   const closes = c.ohlc.map((r) => r[1])
@@ -91,7 +96,7 @@ function PriceChart({ data, height = 360 }: { data: MarketOverviewResponse; heig
   const lastClose = closes[last]
   const option: echarts.EChartsCoreOption = {
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-    legend: { top: 0, data: ['收盘', 'MA20', 'MA60'] },
+    legend: { top: 0, data: ['收盘', 'MA20', 'MA60'], textStyle: { color: '#fff' } },
     grid: { left: 8, right: 16, top: 26, bottom: 24, containLabel: true },
     xAxis: {
       type: 'category',
@@ -99,7 +104,7 @@ function PriceChart({ data, height = 360 }: { data: MarketOverviewResponse; heig
       axisLabel: { formatter: (v: string) => v.slice(0, 7) },
     },
     yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: '#eef0f3' } } },
-    dataZoom: [{ type: 'inside' }],
+    dataZoom: [{ type: 'inside', ...defaultZoom(c.dates) }],
     series: [
       {
         name: '收盘',
@@ -131,7 +136,7 @@ function VolumeChart({ data, height = 180 }: { data: MarketOverviewResponse; hei
   const c = data.chart
   const option: echarts.EChartsCoreOption = {
     tooltip: { trigger: 'axis' },
-    legend: { top: 0, data: ['日成交额', '5日均额'] },
+    legend: { top: 0, data: ['日成交额', '5日均额'], textStyle: { color: '#fff' } },
     grid: { left: 8, right: 16, top: 26, bottom: 24, containLabel: true },
     xAxis: { type: 'category', data: c.dates, axisLabel: { show: false } },
     yAxis: {
@@ -139,6 +144,7 @@ function VolumeChart({ data, height = 180 }: { data: MarketOverviewResponse; hei
       axisLabel: { formatter: (v: number) => (v >= 1e8 ? `${(v / 1e8).toFixed(0)}亿` : `${v}`) },
       splitLine: { lineStyle: { color: '#eef0f3' } },
     },
+    dataZoom: [{ type: 'inside', ...defaultZoom(c.dates) }],
     series: [
       { name: '日成交额', type: 'bar', data: c.amounts, itemStyle: { color: '#93c5fd' } },
       { name: '5日均额', type: 'line', data: c.amt5, showSymbol: false, lineStyle: { width: 1.4, color: MA20_COLOR }, itemStyle: { color: MA20_COLOR } },
@@ -166,6 +172,7 @@ function DevChart({ data, height = 180 }: { data: MarketOverviewResponse; height
       axisLabel: { formatter: (v: number) => `${v}%` },
       splitLine: { lineStyle: { color: '#eef0f3' } },
     },
+    dataZoom: [{ type: 'inside', ...defaultZoom(c.dates) }],
     series: [
       {
         name: 'MA20偏离',
@@ -220,16 +227,22 @@ function KV({ k, v, tone }: { k: string; v: string; tone?: 'up' | 'down' }) {
 
 function Body({ data }: { data: MarketOverviewResponse }) {
   const { price: p, ma20_streak: streak, volume: vol, czsc, upcoming, as_of, index_symbol } = data
+  const chartTitle =
+    data.scope === 'all'
+      ? '全部历史走势'
+      : data.scope === 'year'
+        ? `${data.year} 年走势`
+        : '近 250 日走势'
   return (
     <div className="flex flex-col gap-3 p-5">
-      {/* ① 近250日价格走势 — K线 + MA20/60 + 事件旗标 + 最新点标注 */}
+      {/* ① 价格走势 (全部/年份/近250日) — K线 + MA20/60 + 事件旗标 + 最新点标注 */}
       <section className="rounded-lg border border-border bg-card p-4">
         <header className="flex items-center justify-between">
           <h3 className="text-sm font-medium text-foreground">
-            近 250 日走势 · {index_symbol}
+            {chartTitle} · {index_symbol}
           </h3>
           <span className="text-[10px] text-muted">
-            数据截至 {as_of} · 旗标 = 政策事件 (hover 见详情)
+            数据截至 {data.chart_window.end} · 旗标 = 政策事件 (hover 见详情)
           </span>
         </header>
         <div className="mt-2">
@@ -336,34 +349,60 @@ function Body({ data }: { data: MarketOverviewResponse }) {
 }
 
 export function MarketOverviewTab() {
+  const [scope, setScope] = useState<'all' | number>('all')
+  const [years, setYears] = useState<number[]>([])
   const q = useQuery({
-    queryKey: ['market-overview'],
-    queryFn: () => api.marketOverview(),
+    queryKey: ['market-overview', scope],
+    queryFn: () => api.marketOverview(undefined, scope),
     staleTime: 5 * 60 * 1000,
   })
 
-  if (q.isLoading) {
-    return (
-      <div className="h-full grid place-items-center">
-        <Loader2 className="h-6 w-6 animate-spin text-accent" />
-      </div>
-    )
-  }
-  if (q.isError) {
-    return (
-      <div className="h-full grid place-items-center px-8">
-        <p className="text-sm text-red-600 dark:text-red-400">
-          总览快照加载失败 ({q.error instanceof Error ? q.error.message : '未知错误'})
-          <button className="ml-2 text-accent underline" onClick={() => q.refetch()}>
-            重试
-          </button>
-        </p>
-      </div>
-    )
-  }
+  // 年份列表来自成功响应, 选择某年失败时仍保留上一次的列表可切回。
+  useEffect(() => {
+    const ys = q.data?.available_years
+    if (ys && ys.length) setYears(ys)
+  }, [q.data])
+
+  const firstYear = years.length ? years[years.length - 1] : null
+
   return (
     <div className="h-full overflow-y-auto">
-      {q.data && <Body data={q.data} />}
+      <div className="flex items-center gap-2 px-5 pt-4">
+        <span className="text-xs text-muted">时间范围</span>
+        <select
+          value={scope === 'all' ? 'all' : String(scope)}
+          onChange={(e) => {
+            const v = e.target.value
+            setScope(v === 'all' ? 'all' : Number(v))
+          }}
+          className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground"
+        >
+          <option value="all">{firstYear ? `全部 (自 ${firstYear} 上市)` : '全部'}</option>
+          {years.map((y) => (
+            <option key={y} value={y}>
+              {y} 年
+            </option>
+          ))}
+        </select>
+        {q.isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />}
+      </div>
+
+      {q.isLoading ? (
+        <div className="h-[200px] grid place-items-center">
+          <Loader2 className="h-6 w-6 animate-spin text-accent" />
+        </div>
+      ) : q.isError ? (
+        <div className="px-8 py-10 text-center">
+          <p className="text-sm text-red-600 dark:text-red-400">
+            总览快照加载失败 ({q.error instanceof Error ? q.error.message : '未知错误'})
+            <button className="ml-2 text-accent underline" onClick={() => q.refetch()}>
+              重试
+            </button>
+          </p>
+        </div>
+      ) : q.data ? (
+        <Body data={q.data} />
+      ) : null}
     </div>
   )
 }

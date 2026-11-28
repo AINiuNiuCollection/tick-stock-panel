@@ -2605,10 +2605,18 @@ export const api = {
         ...(indexSymbol ? { index_symbol: indexSymbol } : {}),
       }).toString()}`,
     ),
-  marketOverview: (indexSymbol?: string) =>
-    request<MarketOverviewResponse>(
-      `/api/market/overview${indexSymbol ? `?index_symbol=${encodeURIComponent(indexSymbol)}` : ''}`,
-    ),
+  marketOverview: (indexSymbol?: string, scope?: number | 'all') => {
+    const params = new URLSearchParams()
+    if (indexSymbol) params.set('index_symbol', indexSymbol)
+    if (scope === 'all') params.set('all_history', 'true')
+    else if (typeof scope === 'number') params.set('year', String(scope))
+    const qs = params.toString()
+    return request<MarketOverviewResponse>(`/api/market/overview${qs ? `?${qs}` : ''}`)
+  },
+  marketEventsRefresh: () =>
+    request<{ fetched: number; added: number; skipped: number }>('/api/market/events/refresh', {
+      method: 'POST',
+    }),
   marketBreadth: (limit = 250) =>
     request<MarketBreadthResponse>(`/api/market/breadth?limit=${limit}`),
   marketBreadthRebuild: () =>
@@ -4925,5 +4933,13 @@ export interface MarketOverviewResponse {
   czsc: { daily_bi_direction: 'up' | 'down' | null }
   upcoming: MarketFixedCalendarEntry[]
   modules: MarketStatsModule[]
+  /** 图表窗口口径: all=全历史 / year=某自然年 / recent250=近250日 (缺省) */
+  scope: 'all' | 'year' | 'recent250' | string
+  /** scope=year 时为所选年份, 否则 null */
+  year: number | null
+  /** 本地数据覆盖的年份 (降序), 供年份下拉框 */
+  available_years: number[]
+  /** 图表实际起止日期 (与快照 as_of 区分) */
+  chart_window: { start: string; end: string }
   chart: MarketOverviewChart
 }

@@ -168,3 +168,57 @@ def test_event_series_out_of_kline_range(env, monkeypatch):
     )
     res = _client().get("/api/market/events/series", params={"event_id": "ev-approved"})
     assert res.status_code == 404
+
+
+def test_refresh_events_adds_new_drafts_and_skips_existing(env, monkeypatch):
+    drafts = [
+        {
+            "id": "ev-new",
+            "date": "2024-01-11",
+            "title": "新增候选",
+            "category": "货币政策",
+            "importance": "minor",
+            "direction": "neutral",
+            "source": "https://example.com/c",
+            "status": "draft",
+            "fetch_code": "NEW1",
+        },
+        {
+            "id": "ev-dup",
+            "date": "2024-01-12",
+            "title": "重复候选",
+            "category": "货币政策",
+            "importance": "minor",
+            "direction": "neutral",
+            "source": "https://example.com/d",
+            "status": "draft",
+            "fetch_code": "X1",
+        },
+    ]
+    monkeypatch.setattr(market_api, "fetch_policy_drafts", lambda **k: drafts)
+
+    res = _client().post("/api/market/events/refresh")
+    assert res.status_code == 200
+    assert res.json() == {"fetched": 2, "added": 1, "skipped": 1}
+
+    body = _client().get("/api/market/events").json()
+    assert body["counts"] == {"total": 4, "countable": 1, "draft": 2}
+    assert {e["id"] for e in body["events"]} >= {"ev-new", "ev-draft"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"pages": 0}, {"pages": 201}, {"since_days": 0}, {"since_days": 61}],
+)
+def test_refresh_events_validation_400(env, params):
+    res = _client().post("/api/market/events/refresh", params=params)
+    assert res.status_code == 400
+
+
+def test_refresh_events_fetch_failure_502(env, monkeypatch):
+    def _boom(**kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(market_api, "fetch_policy_drafts", _boom)
+    res = _client().post("/api/market/events/refresh")
+    assert res.status_code == 502

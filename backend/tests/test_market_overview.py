@@ -119,3 +119,75 @@ def test_overview_no_kline_404(tmp_path, monkeypatch):
     monkeypatch.setattr(market_api, "load_index_daily", lambda *a, **k: pl.DataFrame())
     res = _client().get("/api/market/overview")
     assert res.status_code == 404
+
+
+def _kline_years(n: int = 500) -> pl.DataFrame:
+    """2022-12-01 起连续 n 根 +1% — 跨 2022/2023/2024, 用于年份窗口与暖机核算。"""
+    base = date(2022, 12, 1)
+    d = [base.fromordinal(base.toordinal() + i) for i in range(n)]
+    closes = [100.0 * 1.01 ** i for i in range(n)]
+    return pl.DataFrame(
+        {
+            "date": d,
+            "open": closes,
+            "high": closes,
+            "low": closes,
+            "close": closes,
+            "volume": [1000.0] * n,
+            "amount": [10000.0] * n,
+        }
+    )
+
+
+@pytest.fixture()
+def env_years(tmp_path, monkeypatch):
+    monkeypatch.setattr(market_api, "load_index_daily", lambda *a, **k: _kline_years())
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+
+
+def test_overview_default_scope_and_years(env_years):
+    body = _client().get("/api/market/overview").json()
+    assert body["scope"] == "recent250"
+    assert body["year"] is None
+    assert body["available_years"] == [2024, 2023, 2022]
+    assert len(body["chart"]["dates"]) == 250
+    assert body["chart_window"]["end"] == body["as_of"]
+
+
+def test_overview_all_history(env_years):
+    body = _client().get("/api/market/overview", params={"all_history": "true"}).json()
+    assert body["scope"] == "all"
+    assert body["year"] is None
+    assert len(body["chart"]["dates"]) == 500
+    assert body["chart_window"]["start"] == "2022-12-01"
+
+
+def test_overview_year_window_uses_prior_data_for_ma(env_years):
+    body = _client().get("/api/market/overview", params={"year": 2023}).json()
+    assert body["scope"] == "year"
+    assert body["year"] == 2023
+    assert body["chart_window"] == {"start": "2023-01-01", "end": "2023-12-31"}
+    assert len(body["chart"]["dates"]) == 365
+    # 年初 MA20 非空 = 用 2022 年历史暖机 (若先裁剪再滚动则为 null)
+    assert body["chart"]["ma20"][0] is not None
+    # 2022 年仅 31 根, 不足 MA60 窗口 -> 年初 ma60 仍为 null
+    assert body["chart"]["ma60"][0] is None
+    # 快照卡片不随窗口变化, 仍按最新交易日
+    assert body["as_of"] == "2024-04-13"
+
+
+def test_overview_year_without_data_404(env_years):
+    res = _client().get("/api/market/overview", params={"year": 2020})
+    assert res.status_code == 404
+
+
+def test_overview_year_and_all_history_conflict_400(env_years):
+    res = _client().get(
+        "/api/market/overview", params={"year": 2023, "all_history": "true"}
+    )
+    assert res.status_code == 400
+
+
+def test_overview_year_out_of_range_400(env_years):
+    res = _client().get("/api/market/overview", params={"year": 1800})
+    assert res.status_code == 400

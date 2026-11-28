@@ -38,7 +38,7 @@ function BreadthChart({ rows, height = 380 }: { rows: MarketBreadthRow[]; height
     const chart = chartRef.current
     const option: echarts.EChartsCoreOption = {
       tooltip: { trigger: 'axis' },
-      legend: { top: 0, data: ['站上MA20占比', '创60日新高占比'] },
+      legend: { top: 0, data: ['站上MA20占比', '创60日新高占比'], textStyle: { color: '#fff' } },
       grid: { left: 8, right: 16, top: 26, bottom: 40, containLabel: true },
       xAxis: {
         type: 'category',
