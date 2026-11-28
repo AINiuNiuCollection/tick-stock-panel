@@ -421,7 +421,7 @@ export const CzscChart = forwardRef<CzscChartHandle, Props>(function CzscChart(
     const macdList = result.macd ?? []
     // 变更点10 (v4): MACD 柱堆区段 (缠论口径) — 连续同色 hist 柱为一个堆,
     //   面积 = Σ|hist|; 倍数 = 当前堆面积 / 前一同色堆面积 (红对红, 绿对绿)。
-    //   常显标注在每堆极值柱旁 (面积 + 倍数, 如 "0.45 ×0.62"), 背驰缩堆一眼可见。
+    //   常显标注在每堆极值柱旁 (面积 + 倍数, 如 "0.45 ×0.6"), 背驰缩堆一眼可见。
     const fmtShort = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(1) : v.toFixed(2))
     const macdSegs: Array<{ sign: 1 | -1; startIdx: number; endIdx: number; area: number; peakIdx: number; peakAbs: number }> = []
     {
@@ -482,7 +482,7 @@ export const CzscChart = forwardRef<CzscChartHandle, Props>(function CzscChart(
           ? {
               label: {
                 show: true,
-                formatter: `${fmtShort(seg.area)}${ratio != null ? ` ×${ratio.toFixed(2)}` : ''}`,
+                formatter: `${fmtShort(seg.area)}${ratio != null ? ` ×${ratio.toFixed(1)}` : ''}`,
                 color: theme.text,
                 fontSize: 9,
                 position: seg.sign >= 0 ? ('top' as const) : ('bottom' as const),
