@@ -10,6 +10,7 @@ import * as echarts from 'echarts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, RefreshCw } from 'lucide-react'
 import { api, type MarketBreadthRow } from '@/lib/api'
+import { useTheme } from '@/lib/theme'
 
 const RANGE_OPTIONS = [
   { label: '近250日', days: 250 },
@@ -32,13 +33,14 @@ function fmtAmount(v: number | null | undefined): string {
 function BreadthChart({ rows, height = 380 }: { rows: MarketBreadthRow[]; height?: number }) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
+  const theme = useTheme()
   useEffect(() => {
     if (!ref.current) return
     if (!chartRef.current) chartRef.current = echarts.init(ref.current)
     const chart = chartRef.current
     const option: echarts.EChartsCoreOption = {
       tooltip: { trigger: 'axis' },
-      legend: { top: 0, data: ['站上MA20占比', '创60日新高占比'], textStyle: { color: '#fff' } },
+      legend: { top: 0, data: ['站上MA20占比', '创60日新高占比'], textStyle: { color: theme === 'dark' ? '#fff' : '#27272A' } },
       grid: { left: 8, right: 16, top: 26, bottom: 40, containLabel: true },
       xAxis: {
         type: 'category',
@@ -74,7 +76,7 @@ function BreadthChart({ rows, height = 380 }: { rows: MarketBreadthRow[]; height
       ],
     }
     chart.setOption(option, { notMerge: true })
-  }, [rows])
+  }, [rows, theme])
   useEffect(() => {
     const chart = chartRef.current
     if (!chart || !ref.current) return
@@ -188,7 +190,7 @@ export function MarketStructureTab() {
       </div>
 
       {/* 宽度走势图 */}
-      <section className="rounded-lg border border-border bg-card p-4">
+      <section className="rounded-lg border border-border bg-surface p-4">
         <header className="flex items-center justify-between">
           <h3 className="text-sm font-medium text-foreground">全市场宽度走势</h3>
           <span className="text-[10px] text-muted">
@@ -201,7 +203,7 @@ export function MarketStructureTab() {
       </section>
 
       {/* 当前快照 */}
-      <section className="mt-3 rounded-lg border border-border bg-card p-4">
+      <section className="mt-3 rounded-lg border border-border bg-surface p-4">
         <h3 className="text-sm font-medium text-foreground">当前结构快照 · {data.as_of}</h3>
         {last && (
           <div className="mt-3 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-x-8 gap-y-1.5 text-sm">

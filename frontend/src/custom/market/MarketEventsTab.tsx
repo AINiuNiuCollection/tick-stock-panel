@@ -238,7 +238,7 @@ export function MarketEventsTab() {
             {data.index_bars.length > 0 && (
               <div
                 ref={fsPanelRef}
-                className="relative rounded-btn border border-border bg-card min-h-0 flex flex-col"
+                className="relative rounded-btn border border-border bg-surface min-h-0 flex flex-col"
                 style={{ flex: `${chartRatio} 1 0` }}
               >
                 <button

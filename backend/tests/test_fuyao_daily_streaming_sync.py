@@ -87,6 +87,68 @@ def test_sync_discards_staging_when_streaming_fails(monkeypatch, repo):
     assert not (repo.store.data_dir / ".daily_sync_staging").exists()
 
 
+class _DataFrameCallbackProvider:
+    """模拟 baostock/tdx: iter_daily 的 on_chunk_done 回传每块 DataFrame。"""
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    def iter_daily(self, *args, on_chunk_done=None, **kwargs):
+        for df in self.chunks:
+            if on_chunk_done:
+                on_chunk_done(df)
+            yield df
+
+
+class _ProgressCallbackProvider:
+    """模拟 fuyao/custom: iter_daily 的 on_chunk_done 回传 (cur, total)。"""
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    def iter_daily(self, *args, on_chunk_done=None, **kwargs):
+        for i, df in enumerate(self.chunks):
+            if on_chunk_done:
+                on_chunk_done(i + 1, len(self.chunks))
+            yield df
+
+
+def test_sync_accepts_dataframe_style_chunk_callback(monkeypatch, repo):
+    provider = _DataFrameCallbackProvider([
+        _daily("000001.SZ", date(2020, 1, 2)),
+        _daily("000002.SZ", date(2020, 1, 2)),
+    ])
+    _route_fuyao(monkeypatch, provider)
+    progress: list[tuple[int, int]] = []
+
+    written = kline_sync.sync_and_persist_daily_batch(
+        ["000001.SZ", "000002.SZ"], repo, object(),
+        start_date=datetime(2020, 1, 1), end_date=datetime(2020, 1, 2),
+        on_chunk_done=lambda cur, tot: progress.append((cur, tot)),
+    )
+
+    assert written == 2
+    assert progress == [(1, 2), (2, 2)]
+
+
+def test_sync_passes_through_progress_style_chunk_callback(monkeypatch, repo):
+    provider = _ProgressCallbackProvider([
+        _daily("000001.SZ", date(2020, 1, 2)),
+        _daily("000002.SZ", date(2020, 1, 2)),
+    ])
+    _route_fuyao(monkeypatch, provider)
+    progress: list[tuple[int, int]] = []
+
+    written = kline_sync.sync_and_persist_daily_batch(
+        ["000001.SZ", "000002.SZ"], repo, object(),
+        start_date=datetime(2020, 1, 1), end_date=datetime(2020, 1, 2),
+        on_chunk_done=lambda cur, tot: progress.append((cur, tot)),
+    )
+
+    assert written == 2
+    assert progress == [(1, 2), (2, 2)]
+
+
 def test_sync_sweeps_only_stale_staging(monkeypatch, repo):
     staging = repo.store.data_dir / ".daily_sync_staging"
     stale = staging / "stale"

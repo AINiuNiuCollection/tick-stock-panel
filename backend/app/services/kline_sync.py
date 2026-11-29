@@ -277,11 +277,31 @@ def sync_and_persist_daily_batch(
             start_time = start_date or (end_time - timedelta(days=days))
             iter_daily = getattr(provider, "iter_daily", None)
             if callable(iter_daily):
+                # provider 的 on_chunk_done 契约不统一: fuyao/custom 回调 (cur, total),
+                # baostock/tdx 回调每块 DataFrame。这里统一适配为进度回调: 两参数形态
+                # 直接透传, DataFrame 形态由 _tracking_chunks 计数上报, 避免 TypeError。
+                total_hint = len(symbols)
+                provider_reported = False
+
+                def _progress(*args):
+                    nonlocal provider_reported, total_hint
+                    if on_chunk_done is None:
+                        return
+                    if len(args) >= 2 and isinstance(args[0], int) and isinstance(args[1], int):
+                        provider_reported = True
+                        total_hint = args[1]
+                        on_chunk_done(args[0], args[1])
+
+                done = 0
 
                 def _tracking_chunks(chunks):
+                    nonlocal done
                     for df in chunks:
                         if not df.is_empty() and "symbol" in df.columns:
                             seen.update(df["symbol"].cast(pl.Utf8).unique().to_list())
+                        done += 1
+                        if on_chunk_done is not None and not provider_reported:
+                            on_chunk_done(min(done, total_hint), total_hint)
                         yield df
 
                 return _finalize(_persist_daily_chunks(
@@ -289,7 +309,7 @@ def sync_and_persist_daily_batch(
                         symbols,
                         start_time=start_time,
                         end_time=end_time,
-                        on_chunk_done=on_chunk_done,
+                        on_chunk_done=_progress,
                     )),
                     repo,
                 ))

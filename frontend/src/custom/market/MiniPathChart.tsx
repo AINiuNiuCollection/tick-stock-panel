@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef } from 'react'
 import * as echarts from 'echarts'
+import { useTheme } from '@/lib/theme'
 
 export interface SeriesLine {
   /** 线条名 (单事件=事件名; 扇形=各事件 id/日期标签) */
@@ -35,6 +36,7 @@ const BASELINE_COLOR = '#f59e0b'
 export function MiniPathChart({ height = 220, lines, showLegend = false }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
+  const theme = useTheme()
   // lines 存 ref, hover 处理器只注册一次但总读到最新线集
   const linesRef = useRef(lines)
   linesRef.current = lines
@@ -94,7 +96,9 @@ export function MiniPathChart({ height = 220, lines, showLegend = false }: Props
           return `<div style="max-width:320px"><b>T${xs0}</b>${rows.length ? '' : ' <span style="color:#999">无数据</span>'}<div style="margin-top:2px">${rows.join('')}</div></div>`
         },
       },
-      legend: showLegend ? { bottom: 0, textStyle: { fontSize: 10, color: '#fff' } } : undefined,
+      legend: showLegend
+        ? { bottom: 0, textStyle: { fontSize: 10, color: theme === 'dark' ? '#fff' : '#27272A' } }
+        : undefined,
       grid: { left: 8, right: 12, top: 12, bottom: showLegend ? 40 : 24, containLabel: true },
       xAxis: {
         type: 'category',
@@ -128,7 +132,7 @@ export function MiniPathChart({ height = 220, lines, showLegend = false }: Props
       })),
     }
     chart.setOption(option, { notMerge: true })
-  }, [lines, showLegend])
+  }, [lines, showLegend, theme])
 
   useEffect(() => {
     const chart = chartRef.current

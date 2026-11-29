@@ -11,6 +11,7 @@ import * as echarts from 'echarts'
 import { useQuery } from '@tanstack/react-query'
 import { CalendarDays, Gauge, Loader2, TrendingDown, TrendingUp } from 'lucide-react'
 import { api, type MarketOverviewResponse } from '@/lib/api'
+import { useTheme } from '@/lib/theme'
 
 const UP_COLOR = '#e24b4a'
 const DN_COLOR = '#1d9e75'
@@ -74,6 +75,7 @@ function defaultZoom(dates: string[]): { start: number; end: number } {
 }
 
 function PriceChart({ data, height = 360 }: { data: MarketOverviewResponse; height?: number }) {
+  const theme = useTheme()
   const c = data.chart
   const closes = c.ohlc.map((r) => r[1])
   const flags = c.event_flags
@@ -96,7 +98,7 @@ function PriceChart({ data, height = 360 }: { data: MarketOverviewResponse; heig
   const lastClose = closes[last]
   const option: echarts.EChartsCoreOption = {
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-    legend: { top: 0, data: ['收盘', 'MA20', 'MA60'], textStyle: { color: '#fff' } },
+    legend: { top: 0, data: ['收盘', 'MA20', 'MA60'], textStyle: { color: theme === 'dark' ? '#fff' : '#27272A' } },
     grid: { left: 8, right: 16, top: 26, bottom: 24, containLabel: true },
     xAxis: {
       type: 'category',
@@ -129,14 +131,15 @@ function PriceChart({ data, height = 360 }: { data: MarketOverviewResponse; heig
       { name: 'MA60', type: 'line', data: c.ma60, showSymbol: false, lineStyle: { width: 1.2, color: MA60_COLOR }, itemStyle: { color: MA60_COLOR } },
     ],
   }
-  return useChart(option, [data], height)
+  return useChart(option, [data, theme], height)
 }
 
 function VolumeChart({ data, height = 180 }: { data: MarketOverviewResponse; height?: number }) {
+  const theme = useTheme()
   const c = data.chart
   const option: echarts.EChartsCoreOption = {
     tooltip: { trigger: 'axis' },
-    legend: { top: 0, data: ['日成交额', '5日均额'], textStyle: { color: '#fff' } },
+    legend: { top: 0, data: ['日成交额', '5日均额'], textStyle: { color: theme === 'dark' ? '#fff' : '#27272A' } },
     grid: { left: 8, right: 16, top: 26, bottom: 24, containLabel: true },
     xAxis: { type: 'category', data: c.dates, axisLabel: { show: false } },
     yAxis: {
@@ -150,7 +153,7 @@ function VolumeChart({ data, height = 180 }: { data: MarketOverviewResponse; hei
       { name: '5日均额', type: 'line', data: c.amt5, showSymbol: false, lineStyle: { width: 1.4, color: MA20_COLOR }, itemStyle: { color: MA20_COLOR } },
     ],
   }
-  return useChart(option, [data], height)
+  return useChart(option, [data, theme], height)
 }
 
 function DevChart({ data, height = 180 }: { data: MarketOverviewResponse; height?: number }) {
@@ -197,7 +200,7 @@ function DevChart({ data, height = 180 }: { data: MarketOverviewResponse; height
 
 function Card({ title, asOf, icon, children, className = '' }: { title: string; asOf?: string; icon: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
-    <section className={`rounded-lg border border-border bg-card p-4 ${className}`}>
+    <section className={`rounded-lg border border-border bg-surface p-4 ${className}`}>
       <header className="flex items-center justify-between">
         <h3 className="flex items-center gap-1.5 text-sm font-medium text-foreground">
           <span className="text-accent">{icon}</span>
@@ -236,7 +239,7 @@ function Body({ data }: { data: MarketOverviewResponse }) {
   return (
     <div className="flex flex-col gap-3 p-5">
       {/* ① 价格走势 (全部/年份/近250日) — K线 + MA20/60 + 事件旗标 + 最新点标注 */}
-      <section className="rounded-lg border border-border bg-card p-4">
+      <section className="rounded-lg border border-border bg-surface p-4">
         <header className="flex items-center justify-between">
           <h3 className="text-sm font-medium text-foreground">
             {chartTitle} · {index_symbol}
@@ -252,7 +255,7 @@ function Body({ data }: { data: MarketOverviewResponse }) {
 
       {/* ②③ 量能水位 + MA20 偏离 */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <section className="rounded-lg border border-border bg-card p-4">
+        <section className="rounded-lg border border-border bg-surface p-4">
           <header className="flex items-center justify-between">
             <h3 className="text-sm font-medium text-foreground">量能水位</h3>
             {vol && (
@@ -280,7 +283,7 @@ function Body({ data }: { data: MarketOverviewResponse }) {
           )}
         </section>
 
-        <section className="rounded-lg border border-border bg-card p-4">
+        <section className="rounded-lg border border-border bg-surface p-4">
           <header className="flex items-center justify-between">
             <h3 className="text-sm font-medium text-foreground">MA20 偏离走势</h3>
             <span className="text-xs text-muted">0 轴 = 20 日线</span>
@@ -349,6 +352,7 @@ function Body({ data }: { data: MarketOverviewResponse }) {
 }
 
 export function MarketOverviewTab() {
+  const theme = useTheme()
   const [scope, setScope] = useState<'all' | number>('all')
   const [years, setYears] = useState<number[]>([])
   const q = useQuery({
@@ -375,7 +379,8 @@ export function MarketOverviewTab() {
             const v = e.target.value
             setScope(v === 'all' ? 'all' : Number(v))
           }}
-          className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground"
+          className="rounded-md border border-border bg-base px-2 py-1 text-xs text-foreground"
+          style={{ colorScheme: theme }}
         >
           <option value="all">{firstYear ? `全部 (自 ${firstYear} 上市)` : '全部'}</option>
           {years.map((y) => (
