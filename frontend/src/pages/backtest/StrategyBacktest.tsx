@@ -685,6 +685,26 @@ function MetricLabel({ label, metric }: { label: string; metric: MetricHelpKey }
   )
 }
 
+/** 风控参数标签: hover "?" 显示含义 (与后端 engine.py 判定口径一致) */
+function RiskHintLabel({ label, hint }: { label: string; hint: string }) {
+  return (
+    <span className="group relative mb-1 flex items-center gap-1 text-[11px] text-secondary">
+      {label}
+      <span
+        tabIndex={0}
+        role="note"
+        aria-label={`${label}含义`}
+        className="inline-flex h-3.5 w-3.5 cursor-help items-center justify-center text-muted transition-colors hover:text-accent group-hover:text-accent focus:text-accent focus:outline-none"
+      >
+        <HelpCircle className="h-3.5 w-3.5" />
+        <span className="pointer-events-none invisible absolute left-0 top-full z-50 mt-1.5 w-64 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-elevated px-3 py-2.5 text-[11px] font-normal leading-relaxed text-secondary opacity-0 shadow-xl transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+          {hint}
+        </span>
+      </span>
+    </span>
+  )
+}
+
 function Stat({ label, value, color }: { label: ReactNode; value: string; color?: string }) {
   // 长值 (如蒙卡回撤双值) 降一档字号, 保证单行不撑高卡片
   const compact = value.length > 12
@@ -3070,7 +3090,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed }: {
                       />
                     </label>
                     <label className="block">
-                      <span className="mb-1 block text-[11px] text-secondary">移动止损(%)</span>
+                      <RiskHintLabel
+                        label="移动止损(%)"
+                        hint="持仓后从最高价回撤该百分比即卖出（例：填 8，最高价 100 时跌到 92 触发）。止损线随最高价上移、只升不降；比固定止损更早保护浮盈。留空=不启用。"
+                      />
                       <NumberField
                         value={numOrNull(trailingStopPct)}
                         min={0.5} max={50} step={0.5}
@@ -3079,7 +3102,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed }: {
                       />
                     </label>
                     <label className="block">
-                      <span className="mb-1 block text-[11px] text-secondary">回撤止盈启动(%)</span>
+                      <RiskHintLabel
+                        label="回撤止盈启动(%)"
+                        hint="浮盈达到该百分比后才激活「回撤止盈」（例：填 10，买入 100 需最高价涨到 110 以上）。未激活前回撤不止盈；留空=不启用回撤止盈。"
+                      />
                       <NumberField
                         value={numOrNull(trailingTakeProfitActivatePct)}
                         min={1} max={200} step={0.5}
@@ -3096,7 +3122,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed }: {
                       />
                     </label>
                     <label className="block">
-                      <span className="mb-1 block text-[11px] text-secondary">回撤止盈回撤(点)</span>
+                      <RiskHintLabel
+                        label="回撤止盈回撤(点)"
+                        hint="激活后从最高价回撤该比例即卖出（例：填 3，最高价 120 时跌到 116.4 触发），用于锁住已有浮盈。注：此处按百分比计算、非绝对价格点；且不可大于「回撤止盈启动」。留空=不启用。"
+                      />
                       <NumberField
                         value={numOrNull(trailingTakeProfitDrawdownPct)}
                         min={0.5} max={50} step={0.5}
