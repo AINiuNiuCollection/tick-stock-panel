@@ -109,21 +109,47 @@ def test_materialize_uses_confirmation_date_and_hit_filter(fake_analyzer):
     ]
 
 
-def test_confirm_delay_shifts_signal_forward(fake_analyzer):
-    """signal_confirm_delay=1: B1 从 01-03 右移到下一根 K 线 01-04。"""
+def test_confirm_delay_shifts_signal_forward(monkeypatch):
+    """signal_confirm_delay=1: 在确认日基础上再等1根K线。"""
+    analyzer = _FakeAnalyzer(
+        {"AAA": [_point("B2", "2024-01-02", ["macd_area", "dif"])]},
+        nest=_FakeNest(confirmed=False),
+    )
+    monkeypatch.setattr(module, "_ANALYZER", analyzer)
     frame = materialize_czsc_signals(
         _panel(),
-        {
-            "czsc_freq": "日线", "bs_b1_sub_confirm": True,
-            "min_divergence_hits": 2, "signal_confirm_delay": 1,
-        },
-        {"signal_czsc_b1", "signal_czsc_b2"},
+        {"czsc_freq": "日线", "min_divergence_hits": 2, "signal_confirm_delay": 1},
+        {"signal_czsc_b2"},
     )
-    assert _row(frame, "AAA", date(2024, 1, 3))["signal_czsc_b1"] is False
-    assert _row(frame, "AAA", date(2024, 1, 4))["signal_czsc_b1"] is True
-    # B2 原始 01-04 → 右移到 01-05
-    assert _row(frame, "AAA", date(2024, 1, 4))["signal_czsc_b2"] is False
-    assert _row(frame, "AAA", date(2024, 1, 5))["signal_czsc_b2"] is True
+    # 无 confirm_dt 时回退 dt(01-02)→映射面板 01-02→再延迟1根到 01-03
+    assert _row(frame, "AAA", date(2024, 1, 2))["signal_czsc_b2"] is False
+    assert _row(frame, "AAA", date(2024, 1, 3))["signal_czsc_b2"] is True
+
+
+def test_confirm_dt_is_used_as_signal_date(monkeypatch):
+    """分型确认日(confirm_dt=04-08)晚于中心日(dt=04-03)时, 信号落在确认日。
+
+    语义: 04-03 出现B2买点, 04-08 收盘才确认该分型成立, 04-09(T+1)开盘入场。
+    """
+    point = _point("B2", "2025-04-03", ["macd_area", "dif"])
+    point.confirm_dt = "2025-04-08"
+    analyzer = _FakeAnalyzer({"AAA": [point]}, nest=_FakeNest(confirmed=False))
+    monkeypatch.setattr(module, "_ANALYZER", analyzer)
+
+    panel = pl.DataFrame({
+        "symbol": ["AAA"] * 6,
+        "date": [
+            date(2025, 4, 3), date(2025, 4, 4), date(2025, 4, 7),
+            date(2025, 4, 8), date(2025, 4, 9), date(2025, 4, 10),
+        ],
+    })
+    frame = materialize_czsc_signals(
+        panel, {"czsc_freq": "日线", "min_divergence_hits": 2},
+        {"signal_czsc_b2"},
+    )
+    assert _row(frame, "AAA", date(2025, 4, 3))["signal_czsc_b2"] is False
+    assert _row(frame, "AAA", date(2025, 4, 8))["signal_czsc_b2"] is True
+    # 04-09 是 T+1 成交日, 信号本身落在 04-08 (撮合层负责右移到次日开盘)
 
 
 def test_weekly_uses_point_date_without_sublevel(monkeypatch):

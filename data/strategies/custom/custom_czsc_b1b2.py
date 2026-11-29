@@ -76,6 +76,14 @@ META = {
             ],
         },
         {
+            "id": "czsc_freq", "label": "回测缠论级别(周/日/月)", "type": "select", "default": "日线",
+            "options": [
+                {"label": "周线", "value": "周线"},
+                {"label": "日线", "value": "日线"},
+                {"label": "月线", "value": "月线"},
+            ],
+        },
+        {
             "id": "signal_types", "label": "信号类型", "type": "select", "default": "B1,B2",
             "options": [
                 {"label": "B1+B2", "value": "B1,B2"},
@@ -148,6 +156,13 @@ META = {
             "id": "bs_b1_sub_confirm", "label": "B1需次级别背驰确认", "type": "bool",
             "default": True,
         },
+        {
+            # 缠论笔终点的分型确认日(bi.range_edt)已内置作为信号日, 再叠加 T+1
+            # 成交即可实盘执行。本参数是"确认日之后额外再等N根K线"的保守缓冲,
+            # 默认0; 仅流动性差/需二次确认时调大。仅作用于回测信号物化层。
+            "id": "signal_confirm_delay", "label": "确认日后再延迟(K线, 保守缓冲)", "type": "int",
+            "default": 0, "min": 0, "max": 5, "step": 1,
+        },
     ],
     "scoring": {"amount": 1.0},
     "order_by": "score",
@@ -158,8 +173,8 @@ META = {
 EXECUTION_BACKEND = "python_history_legacy"
 LOOKBACK_DAYS = 430
 
-ENTRY_SIGNALS = []
-EXIT_SIGNALS = []
+ENTRY_SIGNALS = ["signal_czsc_b1", "signal_czsc_b2"]
+EXIT_SIGNALS = ["signal_czsc_s1", "signal_czsc_s2", "signal_czsc_s3"]
 STOP_LOSS = -0.08
 MAX_HOLD_DAYS = 20
 
@@ -269,6 +284,11 @@ def _preflight(
 def filter_history(df: pl.DataFrame, params: dict):
     if df.is_empty() or "symbol" not in df.columns or "date" not in df.columns:
         return df
+
+    if params.get("_backtest"):
+        if not params.get("_backtest_entry_signals"):
+            return df.head(0)
+        return df.select(["symbol", "date"]).unique()
 
     # as_of 截止规则 (2026-11-25): 执行时间 17:00 前不取当日数据 —
     # 当日 enriched 分区可能在增量同步中途 (只有部分股票), 取到会得到

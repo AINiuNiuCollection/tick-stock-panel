@@ -127,6 +127,7 @@ def _make_bs_point(
     """
     return BsPoint(
         dt=str(bi.edt),
+        confirm_dt=str(bi.range_edt or bi.edt),
         type=bs_type,
         direction=direction,
         price=bi.end_price,

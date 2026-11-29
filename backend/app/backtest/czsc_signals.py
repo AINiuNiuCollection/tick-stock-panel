@@ -98,23 +98,33 @@ def _confirmation_date(
     point_date = _as_date(getattr(bp, "dt", None))
     if point_date is None:
         return None
+
+    # 分型确认日: bi.range_edt = 构成终点分型的最后一根K线, 即"这天收盘后
+    # 才能确认 dt 是笔终点"。dt(分型中心K线)当天不可能知道是极值点, 直接
+    # 用 dt 当信号日会让回测提前 1~2 根K线入场 (前视偏差)。
+    # confirm_dt 为空的旧对象/替身回退 dt, 保持兼容。
+    confirm_date = _as_date(getattr(bp, "confirm_dt", None)) or point_date
+    # 确认日不可能早于分型中心日, 异常数据兜底
+    confirmed = max(point_date, confirm_date)
+
     if str(getattr(bp, "type", "")) != "B1":
-        return point_date
+        return confirmed
     if freq != _DEFAULT_FREQ or not bool(params.get("bs_b1_sub_confirm", True)):
-        return point_date
+        return confirmed
     verifier = getattr(analyzer, "nest_verifier", None)
     if verifier is None:
-        return point_date
+        return confirmed
     try:
         nest = verifier.verify(symbol, freq, point_date, "down")
     except Exception as exc:
         logger.debug("czsc B1 nest verify failed for %s: %s", symbol, exc)
-        return point_date
+        return confirmed
     if bool(getattr(nest, "confirmed", False)):
-        confirmed = _as_date(getattr(nest, "sub_div_end", None))
-        return confirmed or point_date
+        sub_date = _as_date(getattr(nest, "sub_div_end", None))
+        # 区间套确认与分型确认取更晚者 (两者都成立才算真正可确认)
+        return max(confirmed, sub_date) if sub_date else confirmed
     if bool(getattr(nest, "source_unavailable", False)):
-        return point_date
+        return confirmed
     return None
 
 
@@ -290,9 +300,9 @@ def materialize_czsc_signals(
                     freq,
                 )
 
-    # 确认延迟: 缠论笔终点(底/顶分型)在当日收盘时尚未确认, 需后续 K 线不创新
-    # 极值才成立。signal_confirm_delay = 信号确认后额外等待的 K 线数, 避免
-    # 用"事后确认的笔终点"当作当日可交易信号 (前视偏差)。默认 0 保持兼容。
+    # 额外确认缓冲: 默认 0 —— 分型确认日(bi.range_edt)已是"能确认买点成立"
+    # 的最早时点, 再叠加 T+1 开盘成交即可实盘执行。仅当用户主动要求更保守
+    # (如流动性差的标的) 才设 >0, 在确认日基础上再等 N 根K线。
     confirm_delay = max(0, int(params.get("signal_confirm_delay", 0) or 0))
 
     hits: dict[tuple[str, Any], set[str]] = {}
