@@ -156,13 +156,6 @@ META = {
             "id": "bs_b1_sub_confirm", "label": "B1需次级别背驰确认", "type": "bool",
             "default": True,
         },
-        {
-            # 缠论笔终点的分型确认日(bi.range_edt)已内置作为信号日, 再叠加 T+1
-            # 成交即可实盘执行。本参数是"确认日之后额外再等N根K线"的保守缓冲,
-            # 默认0; 仅流动性差/需二次确认时调大。仅作用于回测信号物化层。
-            "id": "signal_confirm_delay", "label": "确认日后再延迟(K线, 保守缓冲)", "type": "int",
-            "default": 0, "min": 0, "max": 5, "step": 1,
-        },
     ],
     "scoring": {"amount": 1.0},
     "order_by": "score",

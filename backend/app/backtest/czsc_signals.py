@@ -300,11 +300,8 @@ def materialize_czsc_signals(
                     freq,
                 )
 
-    # 额外确认缓冲: 默认 0 —— 分型确认日(bi.range_edt)已是"能确认买点成立"
-    # 的最早时点, 再叠加 T+1 开盘成交即可实盘执行。仅当用户主动要求更保守
-    # (如流动性差的标的) 才设 >0, 在确认日基础上再等 N 根K线。
-    confirm_delay = max(0, int(params.get("signal_confirm_delay", 0) or 0))
-
+    # 信号日 = 分型确认日(bi.range_edt, 见 _confirmation_date), 撮合层 T+1 开盘
+    # 成交。两步叠加即"确认后可实盘执行"的最早时点, 无需额外延迟参数。
     hits: dict[tuple[str, Any], set[str]] = {}
     for symbol, by_type in analyzed.items():
         dates, originals = dates_by_symbol.get(symbol, ([], []))
@@ -316,11 +313,6 @@ def materialize_czsc_signals(
                 panel_date = _map_signal_date(dates, originals, signal_date)
                 if panel_date is None:
                     continue
-                if confirm_delay:
-                    # 在面板日期序列上右移 N 根 K 线 (按索引, 跨停牌自然对齐)
-                    idx = bisect_left(dates, _as_date(panel_date) or date.min)
-                    idx = min(idx + confirm_delay, len(dates) - 1)
-                    panel_date = originals[idx]
                 hits.setdefault((symbol, panel_date), set()).add(column)
 
     date_dtype = panel.schema["date"]

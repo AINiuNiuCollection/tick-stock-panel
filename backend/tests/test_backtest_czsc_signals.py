@@ -109,23 +109,6 @@ def test_materialize_uses_confirmation_date_and_hit_filter(fake_analyzer):
     ]
 
 
-def test_confirm_delay_shifts_signal_forward(monkeypatch):
-    """signal_confirm_delay=1: 在确认日基础上再等1根K线。"""
-    analyzer = _FakeAnalyzer(
-        {"AAA": [_point("B2", "2024-01-02", ["macd_area", "dif"])]},
-        nest=_FakeNest(confirmed=False),
-    )
-    monkeypatch.setattr(module, "_ANALYZER", analyzer)
-    frame = materialize_czsc_signals(
-        _panel(),
-        {"czsc_freq": "日线", "min_divergence_hits": 2, "signal_confirm_delay": 1},
-        {"signal_czsc_b2"},
-    )
-    # 无 confirm_dt 时回退 dt(01-02)→映射面板 01-02→再延迟1根到 01-03
-    assert _row(frame, "AAA", date(2024, 1, 2))["signal_czsc_b2"] is False
-    assert _row(frame, "AAA", date(2024, 1, 3))["signal_czsc_b2"] is True
-
-
 def test_confirm_dt_is_used_as_signal_date(monkeypatch):
     """分型确认日(confirm_dt=04-08)晚于中心日(dt=04-03)时, 信号落在确认日。
 
