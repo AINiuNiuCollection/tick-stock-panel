@@ -192,6 +192,11 @@ class StrategyDependencyResolver:
         for signal in required_signals:
             required_features.update(signal_dependencies.get(signal, ()))
 
+        czsc_signals = {
+            signal for signal in required_signals if signal.startswith("signal_czsc_")
+        }
+        engine_signals = required_signals - czsc_signals
+
         indicator_columns = frozenset(required_features & set(INDICATOR_COLUMNS))
         base_columns = _resolve_base_columns(required_features | set(_EXECUTION_COLUMNS))
         if required_signals & set(LIMIT_SIGNAL_OUTPUTS):
@@ -207,7 +212,7 @@ class StrategyDependencyResolver:
 
         plan = FeaturePlan(
             required_features=frozenset(required_features),
-            required_signals=frozenset(required_signals),
+            required_signals=frozenset(engine_signals),
             warmup_bars=max(60, int(strategy.lookback_days or 1), scoring_warmup_bars(scoring)),
         )
         return ResolvedFeaturePlan(
@@ -1612,7 +1617,42 @@ class StrategyBacktestService:
                         logger.warning("basic_filter mask failed: %s", e)
                         return _err(f"基础过滤计算失败: {e}")
 
-            candidate_filter_mask = self._build_candidate_filter_mask(panel, s, params)
+            czsc_wanted = {
+                _normalize_signal_name(signal)
+                for signal in [*entry_signals, *exit_signals]
+                if signal
+            }
+            czsc_wanted = {
+                signal for signal in czsc_wanted if signal.startswith("signal_czsc_")
+            }
+            if czsc_wanted:
+                from app.backtest.czsc_signals import materialize_czsc_signals
+
+                czsc_symbols = None
+                if basic_filter and basic_filter.get("enabled", True):
+                    czsc_symbols = (
+                        panel.filter(basic_mask)["symbol"].unique().to_list()
+                    )
+                try:
+                    panel = materialize_czsc_signals(
+                        panel,
+                        params,
+                        czsc_wanted,
+                        symbols=czsc_symbols,
+                    )
+                except Exception as e:
+                    logger.warning("czsc signal materialization failed: %s", e)
+                    return _err(f"缠论信号计算失败: {e}")
+
+            candidate_filter_mask = self._build_candidate_filter_mask(
+                panel,
+                s,
+                {
+                    **params,
+                    "_backtest": True,
+                    "_backtest_entry_signals": list(entry_signals),
+                },
+            )
             candidate_mask = basic_mask & candidate_filter_mask
             panel = self._apply_score(panel, s, overrides, universe_mask=candidate_mask, factor_snapshot=factor_snapshot)
             formal_candidate_mask = candidate_mask & formal_range

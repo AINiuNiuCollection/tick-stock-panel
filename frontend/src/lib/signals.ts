@@ -157,6 +157,48 @@ export const BUILTIN_SIGNAL_DEFINITIONS: BuiltinSignalDefinition[] = [
     category: '涨跌停',
     description: '盘中触及涨停但收盘未封住，用于强转弱或分歧监控。',
   },
+  {
+    id: 'signal_czsc_b1',
+    name: '缠论B1买点',
+    kind: 'entry',
+    category: '缠论',
+    description: '趋势背驰买点（B1），按回测缠论级别识别，默认使用次级别确认日。',
+  },
+  {
+    id: 'signal_czsc_b2',
+    name: '缠论B2买点',
+    kind: 'entry',
+    category: '缠论',
+    description: '盘整背驰/二类买点（B2），按回测缠论级别识别。',
+  },
+  {
+    id: 'signal_czsc_b3',
+    name: '缠论B3买点',
+    kind: 'entry',
+    category: '缠论',
+    description: '中枢离开后的三类买点（B3），按回测缠论级别识别。',
+  },
+  {
+    id: 'signal_czsc_s1',
+    name: '缠论S1卖点',
+    kind: 'exit',
+    category: '缠论',
+    description: '趋势背驰卖点（S1），按回测缠论级别识别。',
+  },
+  {
+    id: 'signal_czsc_s2',
+    name: '缠论S2卖点',
+    kind: 'exit',
+    category: '缠论',
+    description: '盘整背驰/二类卖点（S2），按回测缠论级别识别。',
+  },
+  {
+    id: 'signal_czsc_s3',
+    name: '缠论S3卖点',
+    kind: 'exit',
+    category: '缠论',
+    description: '中枢离开后的三类卖点（S3），按回测缠论级别识别。',
+  },
 ]
 
 export const MONITOR_INTRADAY_SIGNAL_LABELS: Record<string, string> = {

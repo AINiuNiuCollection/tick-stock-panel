@@ -595,6 +595,11 @@ SIGNAL_DEPENDENCIES: dict[str, frozenset[str]] = {
     "signal_volume_surge": frozenset({"vol_ratio_5d"}),
 }
 
+CZSC_SIGNAL_DEPENDENCIES: dict[str, frozenset[str]] = {
+    f"signal_czsc_{signal_type}": frozenset({"close"})
+    for signal_type in ("b1", "b2", "b3", "s1", "s2", "s3")
+}
+
 LIMIT_SIGNAL_OUTPUTS: frozenset[str] = frozenset({
     "signal_limit_up",
     "signal_limit_down",
@@ -616,6 +621,7 @@ def get_signal_dependencies() -> dict[str, frozenset[str]]:
 
     return {
         **SIGNAL_DEPENDENCIES,
+        **CZSC_SIGNAL_DEPENDENCIES,
         **custom_signals.expression_dependencies(_get_custom_signal_exprs()),
     }
 

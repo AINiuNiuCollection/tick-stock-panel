@@ -326,3 +326,66 @@ def test_preflight_blocks_incomplete_cross_section():
     df_out, reasons = out
     assert df_out.is_empty()
     assert any("未同步完整" in r for r in reasons)
+
+
+def _load_czsc_definition():
+    engine = StrategyEngine(
+        strategy_dirs=[STRATEGY_PATH.parent],
+        override_loader=lambda sid: load_override(STRATEGY_PATH.parents[2], sid),
+    )
+    return engine._strategies["custom_czsc_b1b2"]
+
+
+def test_backtest_signal_defaults_and_freq_param():
+    d = _load_czsc_definition()
+    assert d.entry_signals == ["signal_czsc_b1", "signal_czsc_b2"]
+    assert d.exit_signals == [
+        "signal_czsc_s1", "signal_czsc_s2", "signal_czsc_s3",
+    ]
+    param = next(p for p in d.meta["params"] if p["id"] == "czsc_freq")
+    assert [option["value"] for option in param["options"]] == ["周线", "日线", "月线"]
+    assert param["default"] == "日线"
+
+
+def test_filter_history_backtest_returns_all_rows():
+    mod = _load_strategy_module()
+    df = _history(["600000.SH", "000001.SZ"])
+    out = mod.filter_history(
+        df, {"_backtest": True, "_backtest_entry_signals": ["signal_czsc_b1"]}
+    )
+    assert out.columns == ["symbol", "date"]
+    assert out.height == 4
+
+
+def test_filter_history_backtest_without_entry_returns_empty():
+    mod = _load_strategy_module()
+    df = _history(["600000.SH", "000001.SZ"])
+    out = mod.filter_history(df, {"_backtest": True, "_backtest_entry_signals": []})
+    assert out.is_empty()
+
+
+def test_czsc_signals_registered_as_dependencies():
+    from app.indicators.pipeline import get_signal_dependencies
+
+    dependencies = get_signal_dependencies()
+    for signal_type in ("b1", "b2", "b3", "s1", "s2", "s3"):
+        assert f"signal_czsc_{signal_type}" in dependencies
+
+
+def test_resolver_keeps_czsc_out_of_engine_signal_columns():
+    from app.backtest.strategy import StrategyDependencyResolver
+
+    d = _load_czsc_definition()
+    plan = StrategyDependencyResolver().resolve(
+        d,
+        params={},
+        basic_filter={},
+        entry_signals=["signal_czsc_b1"],
+        exit_signals=["signal_czsc_s1"],
+        overrides={},
+        asset_type="stock",
+    )
+    assert "signal_czsc_b1" not in plan.signal_columns
+    assert "signal_czsc_s1" not in plan.signal_columns
+    assert "signal_czsc_b1" in plan.matrix_columns
+    assert "signal_czsc_s1" in plan.matrix_columns
