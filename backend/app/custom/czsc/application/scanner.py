@@ -22,8 +22,8 @@ from typing import Any
 from app.config import settings
 from app.custom.czsc.config import (
     ASYNC_SCAN_THRESHOLD,
+    DAILY_ANALYSIS_ANCHOR,
     DAILY_LEVEL_FREQS,
-    FULL_HISTORY_ANCHOR,
     ScanRequest,
 )
 from app.custom.czsc.schemas import ScanHit, ScanResult, ScanTaskStatus
@@ -303,11 +303,11 @@ class ScanService:
         started = time.perf_counter()
         req = req.normalized()
         as_of = req.as_of or date.today()
-        # 方案A (2026-11-26): 日线级扫描起点 = 全历史锚 (数据源裁到数据头),
-        # lookback_days 不再决定日线结构起点, 消除 425 自然日窗口随 as_of 平移
-        # 导致的笔链相位反转 (300229 B1 消失根因)。分钟级无全历史, 保留 lookback 窗口。
+        # 方案A (2026-11-26): 日线级扫描起点 = 固定锚 2015-01-01
+        # (2026-11-30 定稿, 曾用 2000 全历史锚但被 2500 根尾部截断等效成滑动锚),
+        # lookback_days 不再决定日线结构起点。分钟级无全历史, 保留 lookback 窗口。
         if req.freq in DAILY_LEVEL_FREQS:
-            start = FULL_HISTORY_ANCHOR
+            start = DAILY_ANALYSIS_ANCHOR
         else:
             start = as_of - timedelta(days=req.lookback_days)
         pairs, warnings = self.resolve_symbols(req)

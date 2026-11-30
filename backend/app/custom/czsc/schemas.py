@@ -119,6 +119,12 @@ class BsPointItem(BaseModel):
     divergence_type: str | None = None
     divergence_pass: list[str] = Field(default_factory=list)
     macd_area_mode: str = "split"
+    # 分型确认日 (bi.range_edt): 这天收盘后该买卖点才真实可辨。
+    # 回测物化层 (czsc_signals._confirmation_date) 以此为信号日防前视;
+    # 缺失时物化层回退 dt (分型中心日), 造成提前 1~2 根K线入场 (前视)。
+    # 历史: 旧版 schema 未声明该字段, service 层 BsPointItem(**asdict(bp))
+    # 转换被 pydantic 静默丢弃 -> 防线失效, 实测 1 天前视 (2026-11-30 修复)。
+    confirm_dt: str | None = None
     # 判定口径: 'strict'=缠师原文[DD,GG]重叠; 'practical'=笔级近似的[ZD,ZG];
     # 'n/a'=三买三卖只凭位置, 与重叠口径无关。不把工程近似冒充原文严格口径。
     definition_mode: str = "n/a"

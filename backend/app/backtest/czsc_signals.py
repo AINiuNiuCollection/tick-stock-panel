@@ -7,6 +7,11 @@
   回退到本级别笔结束日. 周线/月线无次级别映射, 使用本级别笔结束日.
 - B2/B3/S1/S2/S3 使用本级别笔结束日.
 
+分析窗口与捕捉区间解耦 (2026-11-30): 笔/中枢结构计算恒用固定锚
+(2015-01-01, 见 config.DAILY_ANALYSIS_ANCHOR), 与回测面板的捕捉区间
+起点无关 — 捕捉区间只决定"看哪一段", 不再影响信号存在性 (消除窗口
+形状幻影)。仅物化确认日落在捕捉区间内的信号。
+
 信号日映射到该股票在回测面板中的首个不早于信号日的交易日.
 """
 from __future__ import annotations
@@ -131,7 +136,6 @@ def _confirmation_date(
 def _analyze_symbol(
     symbol: str,
     *,
-    start: date,
     end: date,
     freq: str,
     params: dict,
@@ -140,10 +144,15 @@ def _analyze_symbol(
     from app.custom.czsc.config import AnalyzeRequest
 
     analyzer = _get_analyzer()
+    # 分析窗口与捕捉区间解耦 (2026-11-30): start 留空, service.with_defaults
+    # 给日/周/月线补固定锚 2015-01-01 (DAILY_ANALYSIS_ANCHOR)。若把捕捉区间
+    # (panel 捕捉起点) 当分析起点传下去, 分析头部随用户区间选择漂移, 中枢
+    # 分解/趋势链判定随之翻转, 产生实盘不可得的"窗口形状幻影信号"
+    # (002027 B1@2022-10-31 根因)。end 仍 = 捕捉区间末日 (数据末日)。
     request = AnalyzeRequest(
         symbol=symbol,
         freq=freq,
-        start=start,
+        start=None,
         end=end,
         features=("bs_points",),
         divergence=_divergence_config(params),
@@ -256,12 +265,9 @@ def materialize_czsc_signals(
         return panel
 
     bounds = {
-        str(row["symbol"]): (_as_date(row["start"]), _as_date(row["end"]))
+        str(row["symbol"]): _as_date(row["end"])
         for row in panel.group_by("symbol")
-        .agg(
-            pl.col("date").min().alias("start"),
-            pl.col("date").max().alias("end"),
-        )
+        .agg(pl.col("date").max().alias("end"))
         .iter_rows(named=True)
     }
     dates_by_symbol = _panel_dates(panel)
@@ -271,14 +277,13 @@ def materialize_czsc_signals(
     with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
         futures = {}
         for symbol in selected_symbols:
-            start, end = bounds.get(symbol, (None, None))
-            if start is None or end is None:
+            end = bounds.get(symbol)
+            if end is None:
                 analyzed[symbol] = {signal_type: [] for signal_type in wanted_types}
                 continue
             future = executor.submit(
                 _analyze_symbol,
                 symbol,
-                start=start,
                 end=end,
                 freq=freq,
                 params=params,
@@ -307,9 +312,15 @@ def materialize_czsc_signals(
         dates, originals = dates_by_symbol.get(symbol, ([], []))
         if not dates:
             continue
+        # 防误映射 (2026-11-30): 分析窗口已解耦到 2015 固定锚, 会产出确认日
+        # 早于捕捉区间首日的"区间外历史信号"。不加过滤时 _map_signal_date 的
+        # bisect 会把它们误挂到捕捉区间第一根 K 线上 (凭空多出一个信号日)。
+        capture_start = dates[0]
         for signal_type, signal_dates in by_type.items():
             column = CZSC_SIGNAL_COLUMNS[signal_type]
             for signal_date in signal_dates:
+                if signal_date < capture_start:
+                    continue
                 panel_date = _map_signal_date(dates, originals, signal_date)
                 if panel_date is None:
                     continue

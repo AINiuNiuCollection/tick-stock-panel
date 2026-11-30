@@ -11,7 +11,12 @@ from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
 # 默认分析参数 (与 czsc 库惯例一致)
-DEFAULT_MAX_BI_NUM = 100
+# max_bi_num 是 CZSC 引擎保留的笔数上限, 超限从头部截断。历史教训 (2026-11-30):
+# 100 时 002027 长窗口 (102 笔) 截头 2 笔 -> 头部中枢分解不同 -> 趋势链判定
+# (>=2 同向中枢) 随窗口形状翻转, 产生实时不可得的"窗口形状幻影信号"
+# (B1@2022-10-31 仅长窗口回测可见, 近窗口实时分析不存在)。2500 根日K
+# (约十年) 笔数通常 100~150, 250 足以不截断。
+DEFAULT_MAX_BI_NUM = 250
 DEFAULT_MIN_BI_LEN = 7
 # 预热窗口: CZSC 需要足够 K 线才能稳定识别笔/中枢
 WARMUP_DAYS = 60  # 日历日, 约 40 交易日
@@ -68,15 +73,19 @@ DEFAULT_ZS_PULLBACK_MIN_RATIO = 0.02
 # 长历史可选, 180 自然日 ≈ 968 根 30 分钟K (实测 2026-06-01~11-25), 覆盖日线
 # 最近 3~5 笔的内部结构与区间套背驰段; 东财兜底仅约 224 根 (5 周), 作为退路。
 SUBLEVEL_30M_LOOKBACK_DAYS = 180
-# 日线全历史锚 (方案A, 2026-11-26): 日/周/月线默认分析起点锚到极早日期,
-# 分区收集/数据源自然裁到本地数据头。替代旧滑动窗口 (end - lookback_days),
-# 根因: 425 自然日窗口随 as_of 平移, 边界跨周末时切掉窗口头部 K 线导致
-# 笔链相位反转 (300229 B1 命中后消失, 2025-09-26 大阴线被切)。
-# 对齐 chanlun-trader.com 实证口径: 日线全历史递归 (~2000 根), 无固定窗口。
-FULL_HISTORY_ANCHOR = date(2000, 1, 1)
+# 日线分析固定锚 (方案A, 2026-11-26 引入, 2026-11-30 定稿 2015-01-01):
+# 日/周/月线默认分析起点。历史: 曾用滑动窗口 (end - lookback_days) 导致
+# 425 自然日窗口随 as_of 平移切掉头部 K 线 -> 笔链相位反转 (300229 B1 消失);
+# 又曾用 2000 全历史锚 (数据头≈2010), 但 2500 根尾部截断使有效起点随 end
+# 滑动 (≈2016, 滑动锚), 002027 窗口形状幻影根因之一。
+# 现固定 2015-01-01 (≈2900 根日K < MAX_DAILY_BARS, 不触发尾部截断):
+# 分析头部恒定, 与 end 推进/用户捕捉区间选择无关, 回测与实盘口径一致。
+DAILY_ANALYSIS_ANCHOR = date(2015, 1, 1)
 DAILY_LEVEL_FREQS = ("日线", "周线", "月线")
-# 全历史锚下单序列根数上限保护 (2500 根 ≈ 10 年日线, 覆盖 chanlun-trader 实证的 8.4 年)
-MAX_DAILY_BARS = 2500
+# 单序列根数上限保护。须 > 2015-01-01 至今的日K根数 (2015→2026 ≈ 2900),
+# 否则 bars[-MAX_DAILY_BARS:] 尾部截断会把有效起点重新变成随 end 滑动的
+# 滑动锚 (幻影回归)。2030 年前后日K 将超 3000, 届时须同步上调本值与锚点。
+MAX_DAILY_BARS = 3000
 
 
 def normalize_features(features: str | list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
@@ -265,8 +274,8 @@ class AnalyzeRequest:
         if self.start:
             start = self.start
         elif self.freq in DAILY_LEVEL_FREQS:
-            # 方案A: 日/周/月线默认起点 = 全历史锚 (数据源裁到数据头), 不再随 end 平移
-            start = FULL_HISTORY_ANCHOR
+            # 方案A: 日/周/月线默认起点 = 固定锚 2015-01-01, 不随 end 平移
+            start = DAILY_ANALYSIS_ANCHOR
         else:
             start = end - timedelta(days=365 + WARMUP_DAYS)
         unit = self.center_unit if self.center_unit in CENTER_UNITS else DEFAULT_CENTER_UNIT
