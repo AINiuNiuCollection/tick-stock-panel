@@ -1303,6 +1303,23 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
         replace_existing=True,
     )
 
+    # 交易日 17:01 czsc 全市场日线预热 — 逐票全量 analyze 落 sqlite 快照,
+    # 之后用户查询命中快照免 fetch 免计算 (数据未变时; 变则整条全量重算, 零失真)。
+    # 走 _run_tracked 单飞槽: 盘后管道超时未完时不并发写 parquet, 当日预热整体跳过。
+    def _czsc_prewarm_task(on_progress=None):
+        from app.custom.czsc.application.prewarm import run_prewarm
+        return run_prewarm(on_progress=on_progress)
+
+    scheduler.add_job(
+        lambda: _run_tracked(_czsc_prewarm_task, "czsc_prewarm"),
+        trigger=CronTrigger(day_of_week="mon-fri",
+                            hour=17, minute=1,
+                            timezone="Asia/Shanghai"),
+        id="czsc_prewarm",
+        misfire_grace_time=3600,
+        replace_existing=True,
+    )
+
     # 每日凌晨: 政策事件自动抓取 (与页面「更新数据」按钮同一抓取/合并逻辑)
     scheduler.add_job(
         _refresh_policy_events,

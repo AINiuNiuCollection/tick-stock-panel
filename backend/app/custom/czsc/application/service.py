@@ -63,16 +63,111 @@ class AnalyzeService:
     def analyze(self, request: AnalyzeRequest) -> dict[str, Any]:
         req = request.with_defaults()
         key = req.cache_key()
+        # 取数前分区探测 (指纹+最大分区日期): 既用于快照命中判定,
+        # 也用于写侧 TOCTOU 防护 (取数期间分区被管道重写则放弃落快照)。
+        probe_pre = self._probe_data(req)
         if not req.force_refresh:
             cached = self._cache.get(key)
             if cached is not None:
                 cached["cached"] = True
                 return cached
+            # 持久快照 (sqlite): 内存 LRU miss 后免算命中。
+            # 命中 = 参数键 + schema 版本 + 分区指纹三重匹配且新鲜度门通过,
+            # 任一不满足即整条全量重算 — 无增量拼装路径, 零失真 (铁律)。
+            snapshot = self._load_snapshot(req, probe_pre)
+            if snapshot is not None:
+                self._cache.put(key, snapshot)
+                snapshot["cached"] = True
+                return snapshot
 
         fetch_start = req.fetch_start()
         result = self._run(req, fetch_start)
         self._cache.put(key, result)
+        self._save_snapshot(req, result, probe_pre)
         return result
+
+    # ---------- 持久快照 ----------
+
+    def _snapshot_store(self):
+        from .snapshot_store import get_snapshot_store
+
+        return get_snapshot_store()
+
+    def _probe_data(self, req: AnalyzeRequest) -> dict[str, tuple[str, Any]]:
+        """对可探测本地源做分区探测: source → (指纹, 最大分区日期)。"""
+        from ..config import DAILY_LEVEL_FREQS as _DLF
+
+        if req.freq not in _DLF:
+            return {}
+        from .snapshot_store import snapshot_data_probe
+
+        probes: dict[str, tuple[str, Any]] = {}
+        for source in ("local_daily", "index_daily"):
+            probed = snapshot_data_probe(source, req.freq, req.fetch_start(), req.end)
+            if probed is not None:
+                probes[source] = probed
+        return probes
+
+    def _load_snapshot(self, req: AnalyzeRequest, probes: dict[str, tuple[str, Any]]):
+        """免 fetch 快照命中: 分区指纹未变 + 新鲜度门通过即返回全量结果。
+
+        只有当"上次取数来源是可指纹探测的本地源"时快照才存在; 网络源
+        (primary/eastmoney) 数据无法廉价证明未变, 从不落快照 → 永不命中,
+        恒走全量路径 (正确性优先)。
+        """
+        store = self._snapshot_store()
+        if store is None:
+            return None
+        from .snapshot_store import MAX_STALE_DAYS, _snapshot_key, end_bucket
+
+        for source, (fp, max_d) in probes.items():
+            # 新鲜度门 (与 local_daily/index_daily 同一道门): 数据距 end 超
+            # 4 天时本地源不会返回, 快照同样不得命中 — 否则节假日本地源
+            # 让位网络源的场景下快照会给出与全量重算不同的结果。
+            if (req.end - max_d).days > MAX_STALE_DAYS:
+                continue
+            payload = store.load(
+                _snapshot_key(req.cache_key(), end_bucket=end_bucket(req)), fp
+            )
+            if payload is not None:
+                return payload
+        return None
+
+    def _save_snapshot(
+        self,
+        req: AnalyzeRequest,
+        result: dict[str, Any],
+        probe_pre: dict[str, tuple[str, Any]],
+    ) -> None:
+        """全量计算完成后落快照 (仅本地可探测源; 网络源跳过)。
+
+        TOCTOU 防护 (铁律): 取数前后的分区指纹一致才落盘 — 若取数/计算
+        期间盘后管道重写了分区, 该结果对应的是旧数据, 落盘会造成
+        "指纹匹配但内容过期"的失真快照, 必须丢弃。
+        """
+        store = self._snapshot_store()
+        if store is None:
+            return None
+        from .snapshot_store import _snapshot_key, end_bucket, snapshot_data_probe
+
+        source = str(result.get("source") or "")
+        pre = probe_pre.get(source)
+        if pre is None:
+            return None
+        post = snapshot_data_probe(source, req.freq, req.fetch_start(), req.end)
+        if post is None or post[0] != pre[0]:
+            logger.debug("skip snapshot save (partition changed during analyze): %s", req.symbol)
+            return None
+        bars = result.get("bars") or []
+        last_dt = str(getattr(bars[-1], "dt", "")) if bars else None
+        store.save(
+            _snapshot_key(req.cache_key(), end_bucket=end_bucket(req)),
+            post[0],
+            result,
+            n_bars=len(bars),
+            last_bar_dt=last_dt,
+        )
+        return None
 
     def _run(self, req: AnalyzeRequest, fetch_start) -> dict[str, Any]:
         result = self._chain.fetch(req.symbol, req.freq, fetch_start, req.end)
