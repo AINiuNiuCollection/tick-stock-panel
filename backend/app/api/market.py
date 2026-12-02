@@ -21,7 +21,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import polars as pl
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -44,7 +44,15 @@ from app.custom.market.event_series import series_from_dfs
 from app.custom.market.event_stats import aggregate, compute_events_stats
 from app.custom.market.fetcher import fetch_policy_drafts
 from app.custom.market.optimizer import optimize_grid
+from app.custom.market.pattern_stats import (
+    PATTERN_DEFS,
+    compute_pattern_stats,
+    describe_patterns,
+)
 from app.custom.market.stats.registry import REGISTRY, describe_modules
+from app.custom.market.thermometer import compute_thermometer
+from app.services.market_phase import PHASE_LABELS
+from app.services.regime_builder import load_regime_history
 
 logger = logging.getLogger(__name__)
 
@@ -553,3 +561,179 @@ def market_breadth_rebuild():
     """全量重算宽度序列 (扫 enriched 全历史, 分钟级耗时, 显式触发)。"""
     df = _compute_breadth(_data_root())
     return {"as_of": df["date"].max().isoformat(), "total_days": df.height}
+
+
+# ---------------------------------------------------------------------------
+# 跨指数温度计 / 情绪周期 / 历史规律 / 轮动视图 (交易员视图 v4)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/thermometer")
+def market_thermometer():
+    """跨指数温度计 — 9 大宽基指数横向对比矩阵。
+
+    涨跌幅 (1/5/20/60日+年初至今) / 均线偏离 / 20日年化波动 / 量能分位,
+    回答"现在是什么市、钱在大票还是小票、趋势还是背离"。
+    """
+    return compute_thermometer(_data_root())
+
+
+# 情绪周期透出列 (regime_history 的交易员子集; 列缺失时自动跳过)
+_SENTIMENT_COLS = [
+    "date", "phase", "state", "score",
+    "limit_up", "limit_down", "broken_limit", "max_consecutive",
+    "first_board", "ge2_count", "promo_rate", "seal_rate",
+    "up_count", "down_count", "up_ratio", "above_ma20_pct",
+    "index_pct", "total_amount",
+]
+
+
+def _sentiment_payload(df: pl.DataFrame | None, limit: int = 250) -> dict:
+    """regime 时序 → 情绪周期 payload。空数据返回 available=False (前端给重算引导)。"""
+    if df is None or df.is_empty():
+        return {
+            "available": False,
+            "as_of": None,
+            "rows": [],
+            "current": None,
+            "hint": "市场环境序列未回算 — 请先触发 POST /api/regime/recompute",
+        }
+    keep = [c for c in _SENTIMENT_COLS if c in df.columns]
+    tail = df.select(keep).sort("date").tail(limit)
+    rows = []
+    for r in tail.to_dicts():
+        r["date"] = str(r["date"])
+        if r.get("phase"):
+            r["phase_label"] = PHASE_LABELS.get(r["phase"], r["phase"])
+        rows.append(r)
+    return {"available": True, "as_of": rows[-1]["date"], "rows": rows, "current": rows[-1]}
+
+
+@router.get("/sentiment")
+def market_sentiment(limit: int = Query(250, ge=10, le=1000)):
+    """情绪周期序列 — 薄接线 regime_history (连板梯队/涨跌家数/六阶段), 不重算。
+
+    未回算时返回 available=False; 重算走既有 POST /api/regime/recompute。
+    """
+    df = load_regime_history(_data_root())
+    return _sentiment_payload(df, limit)
+
+
+@router.get("/patterns")
+def list_patterns():
+    """历史规律形态注册表 — 前端形态下拉与默认参数由此驱动。"""
+    return {"patterns": describe_patterns()}
+
+
+@router.get("/patterns/stats")
+def pattern_stats_endpoint(
+    index_symbol: str = "000001.SH",
+    pattern: str = "extreme_low_volume",
+    threshold: float | None = Query(None, ge=0.0, le=1.0, description="极端缩量分位阈值"),
+    crash_pct: float | None = Query(None, ge=0.5, le=10.0, description="单日急跌幅度(%)"),
+    require_volume_spike: bool = Query(False, description="急跌需伴极端放量(恐慌抛售)"),
+    min_days: int | None = Query(None, ge=3, le=120, description="持续弱势/连续下跌天数"),
+    cluster_gap: int = Query(5, ge=1, le=20, description="事件聚类间隔(交易日)"),
+):
+    """历史规律统计 — 独立事件聚类 + T+5/20/60 分布 + 无条件基准对照。"""
+    if pattern not in PATTERN_DEFS:
+        raise HTTPException(400, f"未知形态: {pattern} (可选: {'/'.join(PATTERN_DEFS)})")
+    kline = load_index_daily(index_symbol, _FULL_START, _FULL_END)
+    if kline.is_empty():
+        raise HTTPException(404, f"本地无指数 {index_symbol} 日K数据")
+    params: dict = {}
+    if threshold is not None:
+        params["threshold"] = threshold
+    if crash_pct is not None:
+        params["crash_pct"] = crash_pct
+    if require_volume_spike:
+        params["require_volume_spike"] = True
+    if min_days is not None and pattern in ("prolonged_weakness", "down_streak"):
+        params["min_days"] = min_days
+    try:
+        return compute_pattern_stats(kline, pattern, params or None, cluster_gap)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+def _rotation_view(res: dict, top_n: int = 10, drop_threshold: int = 30) -> dict:
+    """轮动矩阵 → 新晋/持续/退潮三栏 (纯函数, 便于单测)。
+
+    - 持续强势: 最新 Top-N 且全窗口平均排名 ≤ top_n*1.5
+    - 新晋: 最新 Top-N 且 5 个交易日前排名在 drop_threshold 之外
+    - 退潮: 5 个交易日前 Top-N 且最新排名跌出 drop_threshold
+    """
+    dates: list[str] = res.get("dates") or []
+    cols: dict = res.get("columns") or {}
+    base = {
+        "available": False,
+        "as_of": None,
+        "past_ref": None,
+        "kind_count": res.get("concept_count", 0),
+        "top_n": top_n,
+        "drop_threshold": drop_threshold,
+        "persistent": [],
+        "rising": [],
+        "fading": [],
+    }
+    if not dates:
+        return base
+
+    def _rank_map(d: str) -> dict[str, int]:
+        return {m: i + 1 for i, (m, _) in enumerate(cols[d])}
+
+    latest = dates[0]
+    past = dates[min(5, len(dates) - 1)]
+    ranks_now = _rank_map(latest)
+    ranks_past = _rank_map(past)
+
+    mean_rank: dict[str, float] = {}
+    for d in dates:
+        for i, (m, _) in enumerate(cols[d]):
+            mean_rank[m] = mean_rank.get(m, 0) + (i + 1)
+    n_dates = len(dates)
+
+    def _row(m: str, pct: float | None) -> dict:
+        return {
+            "member": m,
+            "pct": None if pct is None else round(pct * 100, 2),
+            "rank_now": ranks_now.get(m),
+            "rank_past": ranks_past.get(m),
+            "mean_rank": round(mean_rank.get(m, 0) / n_dates, 1),
+        }
+
+    top_now = cols[latest][:top_n]
+    persistent = [
+        _row(m, p) for m, p in top_now if mean_rank.get(m, 0) / n_dates <= top_n * 1.5
+    ]
+    rising = [_row(m, p) for m, p in top_now if ranks_past.get(m, 10**9) > drop_threshold]
+    fading = [
+        _row(m, p)
+        for m, p in cols[past][:top_n]
+        if ranks_now.get(m, 10**9) > drop_threshold
+    ]
+    return {
+        **base,
+        "available": True,
+        "as_of": latest,
+        "past_ref": past,
+        "persistent": persistent,
+        "rising": rising,
+        "fading": fading,
+    }
+
+
+@router.get("/rotation")
+def market_rotation(
+    request: Request,
+    days: int = Query(12, ge=7, le=30, description="最近 N 个交易日"),
+    kind: str = Query("concept", pattern="concept|industry", description="维度: concept/industry"),
+    level: int | None = Query(None, ge=1, le=3, description="行业层级(仅 kind=industry)"),
+    top_n: int = Query(10, ge=3, le=30),
+    drop_threshold: int = Query(30, ge=10, le=200),
+):
+    """轮动研究视图 — 薄包装 rps_rotation 矩阵, 输出新晋/持续/退潮三栏。"""
+    from app.services.rps_rotation import build_rps_rotation
+
+    res = build_rps_rotation(request.app.state.repo, days, kind, level)
+    return _rotation_view(res, top_n, drop_threshold)

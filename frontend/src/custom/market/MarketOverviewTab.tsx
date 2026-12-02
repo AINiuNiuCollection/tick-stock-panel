@@ -1,16 +1,22 @@
 /**
- * Tab 0 总览仪表盘 (设计 §1.1, v3-④ 图表化重构) — "现在是什么市, 处于什么位置?"
+ * Tab 0 总览仪表盘 (设计 §1.1, v3-④ 图表化重构; v4 加温度计+情绪) — "现在是什么市, 处于什么位置?"
  *
  * 铁律: 零预测性文字 — 只呈现状态与统计事实, 判断留给交易员。
- * 图表为主: ①近250日价格走势 (K线+MA20/60+事件旗标+最新点标注)
- *          ②量能水位走势 (额+5日均额线)  ③MA20 偏离走势 (%)
- * 文字压缩为底部小卡: 当前状态 / 缠论快照 / 临近事件 / 信号模块。
+ * v4 新增首屏: ①情绪摘要条 (连板梯队/涨跌家数, regime 未回算时降级提示)
+ *             ②跨指数温度计热力表 (9 宽基 × 涨跌幅/均线偏离/波动/量能)
+ * 图表: 近250日价格走势 (K线+MA20/60+事件旗标) / 量能水位 / MA20 偏离。
+ * 文字压缩为底部小卡: 当前状态 / 缠论快照 / 临近事件。
  */
 import { useEffect, useRef, useState } from 'react'
 import * as echarts from 'echarts'
 import { useQuery } from '@tanstack/react-query'
-import { CalendarDays, Gauge, Loader2, TrendingDown, TrendingUp } from 'lucide-react'
-import { api, type MarketOverviewResponse } from '@/lib/api'
+import { Activity, CalendarDays, Gauge, Loader2, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
+import {
+  api,
+  type MarketOverviewResponse,
+  type MarketSentimentResponse,
+  type MarketThermometerRow,
+} from '@/lib/api'
 import { useTheme } from '@/lib/theme'
 
 const UP_COLOR = '#e24b4a'
@@ -40,6 +46,19 @@ const VOLUME_LEVEL_LABEL: Record<string, string> = {
   extreme_low: '极端缩量',
   normal: '常态区间',
 }
+
+/** 核心宽基清单 (总览图表选择器 + 温度计 + 历史规律共用, 单一来源) */
+export const CORE_INDEX_OPTIONS: { symbol: string; name: string }[] = [
+  { symbol: '000001.SH', name: '上证指数' },
+  { symbol: '399001.SZ', name: '深证成指' },
+  { symbol: '000300.SH', name: '沪深300' },
+  { symbol: '000905.SH', name: '中证500' },
+  { symbol: '000852.SH', name: '中证1000' },
+  { symbol: '932000.SH', name: '中证2000' },
+  { symbol: '399006.SZ', name: '创业板指' },
+  { symbol: '000688.SH', name: '科创50' },
+  { symbol: '899050.BJ', name: '北证50' },
+]
 
 /** 通用 echarts 容器: init 一次 + ResizeObserver 兜底 resize */
 function useChart(option: echarts.EChartsCoreOption, deps: unknown[], height: number | string) {
@@ -228,7 +247,189 @@ function KV({ k, v, tone }: { k: string; v: string; tone?: 'up' | 'down' }) {
   )
 }
 
-function Body({ data }: { data: MarketOverviewResponse }) {
+/** 情绪摘要条 — 连板梯队/涨跌家数一行速览; regime 未回算时降级为提示。 */
+function SentimentStrip() {
+  const q = useQuery({
+    queryKey: ['market-sentiment', 1],
+    queryFn: () => api.marketSentiment(1),
+    staleTime: 5 * 60 * 1000,
+  })
+  if (q.isLoading) return null
+  const d: MarketSentimentResponse | undefined = q.data
+  if (!d || !d.available || !d.current) {
+    return (
+      <div className="mx-5 mt-3 rounded-md border border-dashed border-border px-3 py-1.5 text-xs text-muted">
+        情绪周期未回算 — 可在「市场结构」Tab 触发重算后查看连板梯队情绪
+      </div>
+    )
+  }
+  const c = d.current
+  const items: [string, string][] = [
+    ['阶段', c.phase_label ?? c.phase ?? '—'],
+    ['涨停', c.limit_up != null ? String(c.limit_up) : '—'],
+    ['跌停', c.limit_down != null ? String(c.limit_down) : '—'],
+    ['炸板', c.broken_limit != null ? String(c.broken_limit) : '—'],
+    ['最高连板', c.max_consecutive != null ? String(c.max_consecutive) : '—'],
+    ['首板', c.first_board != null ? String(c.first_board) : '—'],
+    ['晋级率', c.promo_rate != null ? `${(c.promo_rate * 100).toFixed(0)}%` : '—'],
+    ['封板率', c.seal_rate != null ? `${(c.seal_rate * 100).toFixed(0)}%` : '—'],
+    ['上涨家数', c.up_count != null ? String(c.up_count) : '—'],
+    ['下跌家数', c.down_count != null ? String(c.down_count) : '—'],
+  ]
+  return (
+    <div className="mx-5 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs">
+      <span className="flex items-center gap-1 font-medium text-foreground">
+        <Activity size={13} className="text-accent" />
+        市场情绪
+      </span>
+      {items.map(([k, v]) => (
+        <span key={k} className="text-muted">
+          {k} <span className="font-mono text-foreground">{v}</span>
+        </span>
+      ))}
+      <span className="ml-auto text-[10px] text-muted">{d.as_of}</span>
+    </div>
+  )
+}
+
+/** 温度计单元格 — 红涨绿跌 + 极值加底色强调 (醒目)。 */
+function ThermoCell({ v, digits = 2, suffix = '%' }: { v: number | null; digits?: number; suffix?: string }) {
+  if (v == null) return <td className="px-2 py-1.5 text-right font-mono text-muted">—</td>
+  const strong = Math.abs(v) >= 3
+  const color = v > 0 ? 'text-red-600 dark:text-red-400' : v < 0 ? 'text-green-600 dark:text-green-400' : 'text-foreground'
+  const bg =
+    v > 0
+      ? `rgba(226,75,74,${Math.min(0.08 * Math.abs(v), 0.25)})`
+      : v < 0
+        ? `rgba(29,158,117,${Math.min(0.08 * Math.abs(v), 0.25)})`
+        : undefined
+  return (
+    <td className="px-2 py-1.5 text-right font-mono" style={{ background: strong ? bg : undefined }}>
+      <span className={color}>
+        {v >= 0 ? '+' : ''}
+        {v.toFixed(digits)}
+        {suffix}
+      </span>
+    </td>
+  )
+}
+
+/** 跨指数温度计热力表 — 9 宽基横向对比, 10 秒看清"钱在哪边"。 */
+function ThermometerSection({
+  selected,
+  onSelect,
+}: {
+  selected?: string
+  onSelect?: (symbol: string) => void
+}) {
+  const q = useQuery({
+    queryKey: ['market-thermometer'],
+    queryFn: () => api.marketThermometer(),
+    staleTime: 5 * 60 * 1000,
+  })
+  if (q.isLoading) {
+    return (
+      <div className="h-[120px] grid place-items-center">
+        <Loader2 className="h-5 w-5 animate-spin text-accent" />
+      </div>
+    )
+  }
+  if (q.isError || !q.data) return null
+  const rows: MarketThermometerRow[] = q.data.rows
+  return (
+    <section className="rounded-lg border border-border bg-surface p-4">
+      <header className="flex items-center justify-between">
+        <h3 className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+          <Thermometer size={15} className="text-accent" />
+          跨指数温度计
+        </h3>
+        {q.data.as_of && <span className="text-[10px] text-muted">数据截至 {q.data.as_of}</span>}
+      </header>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full min-w-[860px] text-xs">
+          <thead>
+            <tr className="border-b border-border text-muted">
+              <th className="px-2 py-1.5 text-left font-medium">指数</th>
+              <th className="px-2 py-1.5 text-right font-medium">收盘</th>
+              <th className="px-2 py-1.5 text-right font-medium">1日</th>
+              <th className="px-2 py-1.5 text-right font-medium">5日</th>
+              <th className="px-2 py-1.5 text-right font-medium">20日</th>
+              <th className="px-2 py-1.5 text-right font-medium">60日</th>
+              <th className="px-2 py-1.5 text-right font-medium">年初至今</th>
+              <th className="px-2 py-1.5 text-right font-medium">距20日线</th>
+              <th className="px-2 py-1.5 text-right font-medium">距60日线</th>
+              <th className="px-2 py-1.5 text-right font-medium">距年线</th>
+              <th className="px-2 py-1.5 text-right font-medium">20日波动</th>
+              <th className="px-2 py-1.5 text-right font-medium">量能水位</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr
+                key={r.symbol}
+                onClick={onSelect ? () => onSelect(r.symbol) : undefined}
+                className={`border-b border-border/40 ${
+                  onSelect ? 'cursor-pointer hover:bg-base/60' : ''
+                } ${selected === r.symbol ? 'bg-base' : ''}`}
+                title={onSelect ? '点击查看该指数走势' : undefined}
+              >
+                <td className="px-2 py-1.5 text-foreground">
+                  {r.name}
+                  <span className="ml-1.5 font-mono text-[10px] text-muted">{r.symbol}</span>
+                </td>
+                <td className="px-2 py-1.5 text-right font-mono text-foreground">
+                  {r.close == null ? '—' : r.close.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                </td>
+                <ThermoCell v={r.pct_1d} />
+                <ThermoCell v={r.pct_5d} />
+                <ThermoCell v={r.pct_20d} />
+                <ThermoCell v={r.pct_60d} />
+                <ThermoCell v={r.pct_ytd} />
+                <ThermoCell v={r.ma20_dev} />
+                <ThermoCell v={r.ma60_dev} />
+                <ThermoCell v={r.ma250_dev} />
+                <ThermoCell v={r.vol_20d_ann} digits={1} suffix="" />
+                <td className="px-2 py-1.5 text-right font-mono">
+                  {r.amt_pctile_250 == null ? (
+                    <span className="text-muted">—</span>
+                  ) : (
+                    <span
+                      className={
+                        r.amt_level === 'extreme_high'
+                          ? 'text-red-600 dark:text-red-400'
+                          : r.amt_level === 'extreme_low'
+                            ? 'text-green-600 dark:text-green-400'
+                            : 'text-foreground'
+                      }
+                    >
+                      {(r.amt_pctile_250 * 100).toFixed(0)}% {VOLUME_LEVEL_LABEL[r.amt_level ?? ''] ?? ''}
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-1 text-[10px] text-muted">
+        量能水位 = 5日均额在近 250 日样本中的分位 · 底色深浅随幅度增强 (|值|≥3% 起显)
+        {onSelect && ' · 点击行切换下方走势图'}
+      </p>
+    </section>
+  )
+}
+
+function Body({
+  data,
+  indexName,
+  selectedSymbol,
+  onSelectSymbol,
+}: {
+  data: MarketOverviewResponse
+  indexName?: string
+  selectedSymbol?: string
+  onSelectSymbol?: (symbol: string) => void
+}) {
   const { price: p, ma20_streak: streak, volume: vol, czsc, upcoming, as_of, index_symbol } = data
   const chartTitle =
     data.scope === 'all'
@@ -238,11 +439,14 @@ function Body({ data }: { data: MarketOverviewResponse }) {
         : '近 250 日走势'
   return (
     <div className="flex flex-col gap-3 p-5">
+      {/* ⓪ 跨指数温度计 — 9 宽基横向对比 (v4 新增首屏), 点击行联动下方走势图 */}
+      <ThermometerSection selected={selectedSymbol} onSelect={onSelectSymbol} />
+
       {/* ① 价格走势 (全部/年份/近250日) — K线 + MA20/60 + 事件旗标 + 最新点标注 */}
       <section className="rounded-lg border border-border bg-surface p-4">
         <header className="flex items-center justify-between">
           <h3 className="text-sm font-medium text-foreground">
-            {chartTitle} · {index_symbol}
+            {chartTitle} · {indexName ? `${indexName} (${index_symbol})` : index_symbol}
           </h3>
           <span className="text-[10px] text-muted">
             数据截至 {data.chart_window.end} · 旗标 = 政策事件 (hover 见详情)
@@ -295,7 +499,7 @@ function Body({ data }: { data: MarketOverviewResponse }) {
       </div>
 
       {/* 文字态压缩为小卡 */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <Card title="当前状态" asOf={as_of} icon={<Gauge size={15} />}>
           <KV k="最新收盘" v={fmtNum(p.close)} />
           <KV k="当日涨跌" v={fmtPct(p.pct_change_pct)} tone={p.pct_change_pct == null ? undefined : p.pct_change_pct >= 0 ? 'up' : 'down'} />
@@ -335,17 +539,6 @@ function Body({ data }: { data: MarketOverviewResponse }) {
             <p className="text-muted">未来 7 天无已知固定政策日历</p>
           )}
         </Card>
-
-        <Card title="信号模块" asOf={as_of} icon={<Gauge size={15} />}>
-          <ul className="space-y-1">
-            {data.modules.map((m) => (
-              <li key={m.id} className="flex justify-between gap-2 text-xs">
-                <span className="text-foreground">{m.label}</span>
-                <span className="font-mono text-muted">{m.id}</span>
-              </li>
-            ))}
-          </ul>
-        </Card>
       </div>
     </div>
   )
@@ -353,11 +546,12 @@ function Body({ data }: { data: MarketOverviewResponse }) {
 
 export function MarketOverviewTab() {
   const theme = useTheme()
+  const [symbol, setSymbol] = useState('000001.SH')
   const [scope, setScope] = useState<'all' | number>('all')
   const [years, setYears] = useState<number[]>([])
   const q = useQuery({
-    queryKey: ['market-overview', scope],
-    queryFn: () => api.marketOverview(undefined, scope),
+    queryKey: ['market-overview', symbol, scope],
+    queryFn: () => api.marketOverview(symbol, scope),
     staleTime: 5 * 60 * 1000,
   })
 
@@ -368,11 +562,25 @@ export function MarketOverviewTab() {
   }, [q.data])
 
   const firstYear = years.length ? years[years.length - 1] : null
+  const indexName = CORE_INDEX_OPTIONS.find((o) => o.symbol === symbol)?.name
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="flex items-center gap-2 px-5 pt-4">
-        <span className="text-xs text-muted">时间范围</span>
+        <span className="text-xs text-muted">指数</span>
+        <select
+          value={symbol}
+          onChange={(e) => setSymbol(e.target.value)}
+          className="rounded-md border border-border bg-base px-2 py-1 text-xs text-foreground"
+          style={{ colorScheme: theme }}
+        >
+          {CORE_INDEX_OPTIONS.map((o) => (
+            <option key={o.symbol} value={o.symbol}>
+              {o.name}
+            </option>
+          ))}
+        </select>
+        <span className="ml-2 text-xs text-muted">时间范围</span>
         <select
           value={scope === 'all' ? 'all' : String(scope)}
           onChange={(e) => {
@@ -406,7 +614,15 @@ export function MarketOverviewTab() {
           </p>
         </div>
       ) : q.data ? (
-        <Body data={q.data} />
+        <>
+          <SentimentStrip />
+          <Body
+            data={q.data}
+            indexName={indexName}
+            selectedSymbol={symbol}
+            onSelectSymbol={setSymbol}
+          />
+        </>
       ) : null}
     </div>
   )

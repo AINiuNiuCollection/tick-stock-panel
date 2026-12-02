@@ -1,13 +1,14 @@
 /**
- * 大盘研究页 (/market 路由) — 5 Tab 布局
+ * 大盘研究页 (/market 路由) — 6 Tab 布局
  *
  * 设计文档: docs/index_tracker_design_2026-11-27.md §5
  * 本期实装 (后端 API 已就绪):
- *   - 总览仪表盘: /api/market/overview 快照 (v2 Tab 0, 设计 §1.1)
+ *   - 总览仪表盘: /api/market/overview + thermometer + sentiment (v2 Tab 0, v4 强化)
  *   - 政策事件: /api/market/events + /events/series 三层联动 (P3)
  *   - 缠论多级别: /api/czsc/analyze 分析上证指数 (P0-2 深历史)
  *   - 策略实验室: /api/market 信号注册表/回测/寻优 (P1/P2)
- *   - 市场结构: /api/market/breadth 宽度走势 (v3-⑤)
+ *   - 市场结构: /api/market/breadth 宽度 + sentiment 情绪合并面板 (v3-⑤/v4)
+ *   - 历史规律: /api/market/patterns/stats 形态事件统计叙事 (v4)
  */
 import { useState } from 'react'
 import { PageHeader } from '@/components/PageHeader'
@@ -15,9 +16,10 @@ import { MarketCzscTab } from './MarketCzscTab'
 import { MarketEventsTab } from './MarketEventsTab'
 import { MarketLab } from './MarketLab'
 import { MarketOverviewTab } from './MarketOverviewTab'
+import { MarketPatternsTab } from './MarketPatternsTab'
 import { MarketStructureTab } from './MarketStructureTab'
 
-type TabKey = 'overview' | 'events' | 'czsc' | 'lab' | 'structure'
+type TabKey = 'overview' | 'events' | 'czsc' | 'lab' | 'structure' | 'patterns'
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: 'overview', label: '总览' },
@@ -25,10 +27,11 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: 'czsc', label: '缠论多级别' },
   { key: 'lab', label: '策略实验室' },
   { key: 'structure', label: '市场结构' },
+  { key: 'patterns', label: '历史规律' },
 ]
 
 export function MarketPage() {
-  const [tab, setTab] = useState<TabKey>('lab')
+  const [tab, setTab] = useState<TabKey>('overview')
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -57,6 +60,7 @@ export function MarketPage() {
         {tab === 'czsc' && <MarketCzscTab />}
         {tab === 'lab' && <MarketLab />}
         {tab === 'structure' && <MarketStructureTab />}
+        {tab === 'patterns' && <MarketPatternsTab />}
       </main>
     </div>
   )

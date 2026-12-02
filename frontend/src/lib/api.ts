@@ -2623,6 +2623,40 @@ export const api = {
     request<{ as_of: string; total_days: number }>(`/api/market/breadth/rebuild`, {
       method: 'POST',
     }),
+  marketThermometer: () =>
+    request<MarketThermometerResponse>('/api/market/thermometer'),
+  marketSentiment: (limit = 250) =>
+    request<MarketSentimentResponse>(`/api/market/sentiment?limit=${limit}`),
+  marketPatterns: () =>
+    request<{ patterns: MarketPatternDef[] }>('/api/market/patterns'),
+  marketPatternStats: (params: {
+    index_symbol: string
+    pattern: string
+    threshold?: number
+    crash_pct?: number
+    require_volume_spike?: boolean
+    min_days?: number
+    cluster_gap?: number
+  }) =>
+    request<MarketPatternStatsResponse>(
+      `/api/market/patterns/stats?${new URLSearchParams(
+        Object.entries(params).filter(
+          ([, v]) => v != null && v !== '' && v !== false,
+        ) as [string, string][],
+      ).toString()}`,
+    ),
+  marketRotation: (params?: {
+    days?: number
+    kind?: string
+    level?: number
+    top_n?: number
+    drop_threshold?: number
+  }) =>
+    request<MarketRotationResponse>(
+      `/api/market/rotation${params ? `?${new URLSearchParams(
+        Object.entries(params).filter(([, v]) => v != null) as [string, string][],
+      ).toString()}` : ''}`,
+    ),
   klineMinute: (symbol: string, date?: string, live?: boolean) =>
     request<{
       symbol: string
@@ -4921,6 +4955,119 @@ export interface MarketBreadthResponse {
   as_of: string
   total_days: number
   rows: MarketBreadthRow[]
+}
+
+/** ===== 大盘研究 v4: 温度计 / 情绪 / 历史规律 / 轮动 ===== */
+
+export interface MarketThermometerRow {
+  symbol: string
+  name: string
+  date: string | null
+  close: number | null
+  pct_1d: number | null
+  pct_5d: number | null
+  pct_20d: number | null
+  pct_60d: number | null
+  pct_ytd: number | null
+  ma20_dev: number | null
+  ma60_dev: number | null
+  ma250_dev: number | null
+  vol_20d_ann: number | null
+  amt_pctile_250: number | null
+  amt_level: 'extreme_high' | 'extreme_low' | 'normal' | null | string
+}
+
+export interface MarketThermometerResponse {
+  as_of: string | null
+  rows: MarketThermometerRow[]
+}
+
+export interface MarketSentimentRow {
+  date: string
+  phase: string | null
+  phase_label?: string
+  state?: string | null
+  score?: number | null
+  limit_up?: number | null
+  limit_down?: number | null
+  broken_limit?: number | null
+  max_consecutive?: number | null
+  first_board?: number | null
+  ge2_count?: number | null
+  promo_rate?: number | null
+  seal_rate?: number | null
+  up_count?: number | null
+  down_count?: number | null
+  up_ratio?: number | null
+  above_ma20_pct?: number | null
+  index_pct?: number | null
+  total_amount?: number | null
+}
+
+export interface MarketSentimentResponse {
+  available: boolean
+  as_of: string | null
+  rows: MarketSentimentRow[]
+  current: MarketSentimentRow | null
+  hint?: string
+}
+
+export interface MarketPatternDef {
+  id: string
+  label: string
+  params: Record<string, number | boolean | string>
+}
+
+export interface MarketPatternEvent {
+  date: string
+  close: number
+  [window: string]: number | string | null
+}
+
+export interface MarketPatternDist {
+  n: number
+  mean?: number
+  median?: number
+  min?: number
+  max?: number
+  win_rate?: number
+}
+
+export interface MarketPatternStatsResponse {
+  pattern: string
+  label: string
+  params: Record<string, number | boolean>
+  cluster_gap: number
+  fwd_windows: number[]
+  series: { dates: string[]; closes: number[] }
+  events: MarketPatternEvent[]
+  stats: Record<string, MarketPatternDist>
+  baseline: Record<string, MarketPatternDist>
+  current: {
+    active: boolean
+    last_event_date: string | null
+    trading_days_since_last_event: number | null
+  }
+}
+
+export interface MarketRotationRow {
+  member: string
+  pct: number | null
+  rank_now: number | null
+  rank_past: number | null
+  mean_rank: number
+}
+
+export interface MarketRotationResponse {
+  available: boolean
+  as_of: string | null
+  past_ref: string | null
+  kind_count: number
+  top_n: number
+  drop_threshold: number
+  persistent: MarketRotationRow[]
+  rising: MarketRotationRow[]
+  fading: MarketRotationRow[]
 }
 
 export interface MarketOverviewResponse {
