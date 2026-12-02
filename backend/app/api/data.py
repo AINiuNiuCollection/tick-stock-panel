@@ -606,6 +606,8 @@ def status(request: Request) -> dict:
         # 调度
         "next_instruments_run": _next_cron_run(scheduler, "pre_market_instruments"),
         "next_pipeline_run":    _next_cron_run(scheduler, "daily_pipeline"),
+        # chanlun 30m 自动同步 (仅 CHANLUN_KLINES_DIR 配置时注册; 未配置为 null)
+        "next_chanlun_30m_run": _next_cron_run(scheduler, "chanlun_30m_sync"),
         "last_instruments_run": _last_finished("instruments"),
         "last_pipeline_run":    _last_finished("pipeline"),
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),

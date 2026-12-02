@@ -526,6 +526,27 @@ curl http://localhost:3018/api/czsc/capabilities
 |---|---|---|
 | `CZSC_SERVE_VERIFY_SSL` | 未设（=false） | 东财兜底源 SSL 校验开关；企业代理自签名证书环境保持默认；生产环境设为 `true` 强制校验 |
 | `TSP_HTTPX_INSECURE` | 未设（=不启用） | 企业代理 TLS 拦截环境 opt-in：设为 `1` 时对未显式指定 `verify` 的 httpx 客户端放宽证书校验（代理自签名证书）；调用方显式传入的 `verify` 不被覆盖。**不设置则零副作用**，无代理环境/生产保持默认严格校验 |
+| `CHANLUN_KLINES_DIR` | 未设（=跳过同步） | chanlun-pro K线缓存目录（如 `~/.chanlun_pro/klines/a`），**仅** `scripts/sync_chanlun_30m.py` 同步脚本消费；运行时 30 分钟源只读本工程自有分区 `data/kline_30m`，对 chanlun-pro 零依赖 |
+
+### chanlun-pro 30 分钟本地数据源（可选）
+
+把 [chanlun-pro](https://github.com/Vespa314/chanlun-pro) 本地缓存中的**股票 30 分钟 K 线**同步为本工程自有 parquet 分区（`data/kline_30m/date=YYYY-MM-DD/part.parquet`），`/czsc` 页 30 分钟分析即可毫秒级零网络命中（响应 `source: local_30m`），并自动纳入 czsc sqlite 快照免算层。
+
+- **前置条件**：本机已安装 chanlun-pro 且其 K 线缓存已积累 30 分钟数据（`~/.chanlun_pro/klines/a/*_30m.csv`）。未安装 chanlun-pro 不影响本工程任何功能——同步脚本静默跳过，运行时源让位网络源。
+- **安装/配置**：在 `.env` 设 `CHANLUN_KLINES_DIR`（Windows 路径示例：`C:\Users\<user>\.chanlun_pro\klines\a`）。
+- **启动/执行同步**：配置 `CHANLUN_KLINES_DIR` 后重启后端，调度器会**在每个交易日 16:55 自动执行**（早于 17:00 指数刷新 / 17:01 czsc 预热；`GET /api/data/status` 的 `next_chanlun_30m_run` 可查下次执行时间）。也可随时手动补数（幂等，可重复执行）：
+
+  ```bash
+  cd backend && ./.venv/Scripts/python.exe scripts/sync_chanlun_30m.py
+  # Linux: cd backend && python scripts/sync_chanlun_30m.py
+  ```
+
+  未配置 `CHANLUN_KLINES_DIR` 时不注册自动任务、手动执行打印提示并以 0 退出，对无 chanlun-pro 的部署零影响。
+
+- **合并语义**：按 `(symbol, dt)` upsert——上游修正历史数据会覆盖生效；chanlun-pro 清理 15 天未活跃缓存**不会**删除本工程已同步数据（防上游缩水）。单位契约：股票 30m 的 `vol` 已是股、`amount` 已是元，零换算透传。
+- **覆盖范围**：仅 `30分钟` × A 股股票（SH 60/68、SZ 00/30）。指数 30m（chanlun 导出 `vol` 为派生垃圾列）与 ETF/北交所整体排除；指数日线由 `index_daily` 源负责。数据超过 4 天未更新时运行时源自动让位网络源。
+- **验证**：同步后访问 `/czsc` 分析任一股票 30 分钟级别，响应应含 `"source": "local_30m"` 且毫秒级返回；`pytest backend/tests/test_local_30m_source.py` 全绿。
+- **排错**：同步日志中 `skip non-stock file` 为预期过滤（指数/ETF）；`CHANLUN_KLINES_DIR not set ... skip` 表示未配置（静默跳过属预期）；运行时命中不了先确认分区新鲜（最新分区距今天 ≤4 天）与 symbol 带交易所后缀（如 `600018.SH`）。详见 `docs/chanlun_csv_source_design_2026-12-02.md`。
 
 ### 买卖点判定口径（`/api/czsc/analyze` 参数）
 

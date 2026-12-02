@@ -2625,6 +2625,14 @@ export const api = {
     }),
   marketThermometer: () =>
     request<MarketThermometerResponse>('/api/market/thermometer'),
+  marketStyle: (window = 250, small = '932000.SH', large = '000300.SH') =>
+    request<MarketStyleResponse>(
+      `/api/market/style?${new URLSearchParams({
+        window: String(window),
+        small,
+        large,
+      }).toString()}`,
+    ),
   marketSentiment: (limit = 250) =>
     request<MarketSentimentResponse>(`/api/market/sentiment?limit=${limit}`),
   marketPatterns: () =>
@@ -5070,12 +5078,41 @@ export interface MarketRotationResponse {
   fading: MarketRotationRow[]
 }
 
+/** 关键价位行 (v5): MA/250日高低/年内高低 + 现价距离% */
+export interface MarketLevelRow {
+  label: string
+  value: number
+  dist_pct: number | null
+}
+
+export interface MarketLevels {
+  close: number
+  as_of: string
+  rows: MarketLevelRow[]
+}
+
+/** 大小盘风格比价 (v5): 小盘/大盘收盘比 rebased 100, 附两指数各自 rebased 序列 */
+export interface MarketStyleResponse {
+  small_symbol: string
+  large_symbol: string
+  window: number
+  available: boolean
+  dates: string[]
+  ratio: number[]
+  small: number[]
+  large: number[]
+  last_ratio?: number
+  ratio_chg_pct?: number
+  n: number
+}
+
 export interface MarketOverviewResponse {
   index_symbol: string
   /** 快照数据日期 (最新K线日) */
   as_of: string
   price: MarketOverviewPrice
   ma20_streak: { above: boolean; days: number } | null
+  levels: MarketLevels | null
   volume: MarketOverviewVolume | null
   czsc: { daily_bi_direction: 'up' | 'down' | null }
   upcoming: MarketFixedCalendarEntry[]

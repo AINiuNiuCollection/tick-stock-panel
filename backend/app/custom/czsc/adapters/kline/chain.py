@@ -14,6 +14,7 @@ from datetime import date
 
 from .eastmoney import EastmoneyKlineSource
 from .index_daily import IndexDailyKlineSource
+from .local_30m import Local30mKlineSource
 from .local_daily import LocalDailyKlineSource
 from .primary import PrimaryKlineSource
 from .source import KlineResult, KlineSource, empty_kline
@@ -65,10 +66,14 @@ def build_default_chain() -> KlineSourceChain:
     # 对个股零影响; 命中时毫秒级读本地 36 年指数全历史。
     # local_daily 优先: 全市场日K本地持久副本, 毫秒级且零网络依赖;
     # 数据过旧/缺失时自然落到 primary (TickFlow/自定义源) 与 eastmoney 兜底。
+    # local_30m: 仅 30分钟 × 股票, 读自有分区 data/kline_30m (由
+    # scripts/sync_chanlun_30m.py 从 chanlun-pro 缓存同步), 毫秒级零网络;
+    # 未同步/数据过旧/其余 freq 一律 None, 落到 primary/eastmoney。
     return KlineSourceChain(
         [
             IndexDailyKlineSource(),
             LocalDailyKlineSource(),
+            Local30mKlineSource(),
             PrimaryKlineSource(),
             EastmoneyKlineSource(),
         ]

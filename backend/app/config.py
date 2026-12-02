@@ -160,6 +160,14 @@ class Settings(BaseSettings):
         default=30.0, description="czsc 分析单次调用超时 (线程池 run_in_executor)"
     )
     czsc_api_version: int = Field(default=1, description="czsc 接口契约版本 (响应头 X-Czsc-Api-Version)")
+    # chanlun-pro 本地 K 线缓存目录 — 仅 scripts/sync_chanlun_30m.py 读取 (同步上游),
+    # 运行时取数链永不读取此目录 (只读自有分区 data/kline_30m)。
+    # 置空/目录不存在时同步脚本静默跳过, czsc 页行为不变。
+    # 示例: CHANLUN_KLINES_DIR=C:/Users/<user>/.chanlun_pro/klines/a
+    chanlun_klines_dir: Path | None = Field(
+        default=None,
+        description="chanlun-pro K线缓存目录 (sync_chanlun_30m.py 同步上游); 为空或不存在时 30m 同步静默跳过",
+    )
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> Settings:

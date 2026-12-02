@@ -97,12 +97,19 @@ class AnalyzeService:
         """对可探测本地源做分区探测: source → (指纹, 最大分区日期)。"""
         from ..config import DAILY_LEVEL_FREQS as _DLF
 
-        if req.freq not in _DLF:
+        # 按频级分派可探测源: 日线级 (日/周/月, 分区同源) 探两个日K仓,
+        # 30 分钟探自有 kline_30m 分区 (sync_chanlun_30m.py 同步);
+        # 其余频级无本地分区, 不可探测 → 恒走全量路径。
+        if req.freq in _DLF:
+            sources = ("local_daily", "index_daily")
+        elif req.freq == "30分钟":
+            sources = ("local_30m",)
+        else:
             return {}
         from .snapshot_store import snapshot_data_probe
 
         probes: dict[str, tuple[str, Any]] = {}
-        for source in ("local_daily", "index_daily"):
+        for source in sources:
             probed = snapshot_data_probe(source, req.freq, req.fetch_start(), req.end)
             if probed is not None:
                 probes[source] = probed

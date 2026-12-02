@@ -1303,6 +1303,24 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
         replace_existing=True,
     )
 
+    # 交易日 16:55 chanlun-pro 30m 分区同步 — 仅 CHANLUN_KLINES_DIR 配置时注册;
+    # 早于 17:00 指数刷新 / 17:01 czsc 预热, 当晚 30 分钟查询直接吃到最新分区。
+    # 本地文件级轻任务, 不占 _run_tracked 重任务槽: 只写 data/kline_30m 独立目录,
+    # 与盘后管道无共享文件; 快照层靠取数前后指纹一致防 TOCTOU。
+    # 未配置/目录缺失时 run_scheduled_sync 静默跳过, 对无 chanlun-pro 部署零影响。
+    if settings.chanlun_klines_dir:
+        from app.custom.czsc.adapters.kline.sync_30m import run_scheduled_sync
+
+        scheduler.add_job(
+            run_scheduled_sync,
+            trigger=CronTrigger(day_of_week="mon-fri",
+                                hour=16, minute=55,
+                                timezone="Asia/Shanghai"),
+            id="chanlun_30m_sync",
+            misfire_grace_time=3600,
+            replace_existing=True,
+        )
+
     # 交易日 17:01 czsc 全市场日线预热 — 逐票全量 analyze 落 sqlite 快照,
     # 之后用户查询命中快照免 fetch 免计算 (数据未变时; 变则整条全量重算, 零失真)。
     # 走 _run_tracked 单飞槽: 盘后管道超时未完时不并发写 parquet, 当日预热整体跳过。

@@ -42,10 +42,13 @@ _PARTITION_RE = re.compile(r"^date=(\d{4}-\d{2}-\d{2})$")
 # 快照同样不得命中 (铁律: 任何时点快照命中都不得给出与全量重算不同的结果)。
 MAX_STALE_DAYS = 4
 
-# 可指纹探测的本地数据源 → 分区根目录 (与 local_daily.py / index_daily.py 一致)
+# 可指纹探测的本地数据源 → 分区根目录 (与 local_daily.py / index_daily.py /
+# local_30m.py 一致)。local_30m 分区由 scripts/sync_chanlun_30m.py 写入,
+# 同步重写分区 → mtime 变化 → 指纹失配 → 旧快照自动失效, 语义与其余源相同。
 _PROBEABLE_SOURCE_ROOTS: dict[str, str] = {
     "local_daily": "kline_daily_enriched",
     "index_daily": "kline_index_daily",
+    "local_30m": "kline_30m",
 }
 
 
@@ -98,10 +101,11 @@ def partition_fingerprint(root: Path, start: date, end: date) -> str | None:
 def snapshot_data_probe(
     source: str, freq: str, start: date, end: date
 ) -> tuple[str, date] | None:
-    """按数据源解析分区根并探测 (指纹, 最大分区日期); 非本地源/分钟级返回 None。
+    """按数据源解析分区根并探测 (指纹, 最大分区日期); 非本地源返回 None。
 
-    freq 恒为日线级 (周/月线由日线重采样, 分区同源); 30 分钟等分钟级
-    无本地分区, 不探测 → 恒走全量路径。
+    日线级 (周/月线由日线重采样) 探 kline_daily_enriched / kline_index_daily;
+    30 分钟探自有 kline_30m 分区 (hive 布局与日线仓同构)。频级 → 源的
+    分派在调用方 (service._probe_data) 完成。
     """
     if source not in _PROBEABLE_SOURCE_ROOTS:
         return None

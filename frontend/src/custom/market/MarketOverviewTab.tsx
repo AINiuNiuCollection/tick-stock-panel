@@ -10,11 +10,13 @@
 import { useEffect, useRef, useState } from 'react'
 import * as echarts from 'echarts'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, CalendarDays, Gauge, Loader2, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
+import { Activity, CalendarDays, ClipboardList, Crosshair, Gauge, Loader2, Scale, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
 import {
   api,
+  type MarketLevels,
   type MarketOverviewResponse,
   type MarketSentimentResponse,
+  type MarketStyleResponse,
   type MarketThermometerRow,
 } from '@/lib/api'
 import { useTheme } from '@/lib/theme'
@@ -247,9 +249,152 @@ function KV({ k, v, tone }: { k: string; v: string; tone?: 'up' | 'down' }) {
   )
 }
 
-/** 情绪摘要条 — 连板梯队/涨跌家数一行速览; regime 未回算时降级为提示。 */
-function SentimentStrip() {
+/** 复盘速览条 — 从温度计数据自动提炼当日事实要点 (零预测性铁律: 只陈述, 不判断)。
+ *  复用 ['market-thermometer'] 缓存, 不产生额外请求。 */
+function DigestStrip() {
   const q = useQuery({
+    queryKey: ['market-thermometer'],
+    queryFn: () => api.marketThermometer(),
+    staleTime: 5 * 60 * 1000,
+  })
+  if (q.isLoading || q.isError || !q.data?.rows.length) return null
+  const rows = q.data.rows
+  const by1d = rows
+    .filter((r) => r.pct_1d != null)
+    .sort((a, b) => (b.pct_1d ?? 0) - (a.pct_1d ?? 0))
+  const leader = by1d[0]
+  const laggard = by1d[by1d.length - 1]
+  const aboveMa20 = rows.filter((r) => (r.ma20_dev ?? 0) > 0).length
+  const extremeLow = rows.filter((r) => r.amt_level === 'extreme_low').length
+  const extremeHigh = rows.filter((r) => r.amt_level === 'extreme_high').length
+  const small = rows.find((r) => r.symbol === '932000.SH')
+  const large = rows.find((r) => r.symbol === '000300.SH')
+  const style20 =
+    small?.pct_20d != null && large?.pct_20d != null ? small.pct_20d - large.pct_20d : null
+  const items: string[] = []
+  if (leader && leader !== laggard) {
+    items.push(`领涨 ${leader.name} ${fmtPct(leader.pct_1d)}`)
+    items.push(`领跌 ${laggard.name} ${fmtPct(laggard.pct_1d)}`)
+  }
+  items.push(`站上20日线 ${aboveMa20}/${rows.length}`)
+  items.push(
+    extremeLow >= 2
+      ? `${extremeLow} 只宽基极端缩量`
+      : extremeHigh >= 2
+        ? `${extremeHigh} 只宽基极端放量`
+        : '量能常态区间',
+  )
+  if (style20 != null) items.push(`小盘20日相对大盘 ${fmtPct(style20)}`)
+  return (
+    <div className="mx-5 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs">
+      <span className="flex items-center gap-1 font-medium text-foreground">
+        <ClipboardList size={13} className="text-accent" />
+        复盘速览
+      </span>
+      {items.map((t) => (
+        <span key={t} className="text-foreground">
+          {t}
+        </span>
+      ))}
+      <span className="ml-auto text-[10px] text-muted">{q.data.as_of}</span>
+    </div>
+  )
+}
+
+/** 关键价位卡 — 次日计划用的价位地图: MA/250日高低/年内高低 + 现价距离 (只列事实)。 */
+function LevelsCard({ levels, indexName }: { levels: MarketLevels; indexName?: string }) {
+  return (
+    <Card title={`关键价位${indexName ? ` · ${indexName}` : ''}`} asOf={levels.as_of} icon={<Crosshair size={15} />}>
+      <div className="space-y-1">
+        {levels.rows.map((r) => {
+          const above = r.value > levels.close
+          return (
+            <div key={r.label} className="flex items-center justify-between gap-2">
+              <span className="text-muted">
+                {r.label}
+                <span className={`ml-1.5 text-[10px] ${above ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
+                  {above ? '↑上方' : '↓下方'}
+                </span>
+              </span>
+              <span className="font-mono text-foreground">
+                {fmtNum(r.value)}
+                <span className="ml-1.5 text-[10px] text-muted">{fmtPct(r.dist_pct)}</span>
+              </span>
+            </div>
+          )
+        })}
+      </div>
+      <p className="mt-2 text-[10px] text-muted">现价 {fmtNum(levels.close)} · 距离 = (现价−价位)/价位</p>
+    </Card>
+  )
+}
+
+/** 大小盘风格比价 — 小盘/大盘收盘比 rebased 100; 事实性呈现风格切换幅度。 */
+function StyleSection() {
+  const q = useQuery({
+    queryKey: ['market-style', 250],
+    queryFn: () => api.marketStyle(250),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+  // 数据缺失/404 时静默降级 (不占版面), 查询层已与温度计并行
+  if (q.isLoading || q.isError || !q.data?.available) return null
+  return <StyleChart data={q.data} />
+}
+
+function StyleChart({ data: d, height = 220 }: { data: MarketStyleResponse; height?: number }) {
+  const theme = useTheme()
+  const nameOf = (s: string) => CORE_INDEX_OPTIONS.find((o) => o.symbol === s)?.name ?? s
+  const smallName = nameOf(d.small_symbol)
+  const largeName = nameOf(d.large_symbol)
+  const option: echarts.EChartsCoreOption = {
+    tooltip: { trigger: 'axis' },
+    legend: { top: 0, data: [`${smallName}/${largeName} 比价`, smallName, largeName], textStyle: { color: theme === 'dark' ? '#fff' : '#27272A' } },
+    grid: { left: 8, right: 16, top: 26, bottom: 24, containLabel: true },
+    xAxis: { type: 'category', data: d.dates, axisLabel: { formatter: (v: string) => v.slice(0, 7) } },
+    yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: '#eef0f3' } } },
+    series: [
+      {
+        name: `${smallName}/${largeName} 比价`,
+        type: 'line',
+        data: d.ratio,
+        showSymbol: false,
+        lineStyle: { width: 1.8, color: MA60_COLOR },
+        itemStyle: { color: MA60_COLOR },
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          label: { show: false },
+          data: [{ yAxis: 100 }],
+          lineStyle: { color: '#94a3b8', type: 'dashed' },
+        },
+      },
+      { name: smallName, type: 'line', data: d.small, showSymbol: false, lineStyle: { width: 1, opacity: 0.5, color: UP_COLOR }, itemStyle: { color: UP_COLOR } },
+      { name: largeName, type: 'line', data: d.large, showSymbol: false, lineStyle: { width: 1, opacity: 0.5, color: DN_COLOR }, itemStyle: { color: DN_COLOR } },
+    ],
+  }
+  return (
+    <section className="rounded-lg border border-border bg-surface p-4">
+      <header className="flex items-center justify-between">
+        <h3 className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+          <Scale size={15} className="text-accent" />
+          大小盘风格 · {smallName}/{largeName} 比价
+        </h3>
+        <span className="text-[10px] text-muted">
+          基期=窗口首日 rebased 100 · 期间{' '}
+          <span className={`font-mono ${(d.ratio_chg_pct ?? 0) >= 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
+            {fmtPct(d.ratio_chg_pct ?? null)}
+          </span>{' '}
+          · 共 {d.n} 日 (小盘相对大盘)
+        </span>
+      </header>
+      <div className="mt-2">{useChart(option, [d, theme], height)}</div>
+    </section>
+  )
+}
+
+/** 情绪摘要条 — 连板梯队/涨跌家数一行速览; regime 未回算时降级为提示。 */
+function SentimentStrip() {  const q = useQuery({
     queryKey: ['market-sentiment', 1],
     queryFn: () => api.marketSentiment(1),
     staleTime: 5 * 60 * 1000,
@@ -498,8 +643,11 @@ function Body({
         </section>
       </div>
 
+      {/* ④ 大小盘风格比价 (v5) — 自带查询, 数据缺失时静默不占版面 */}
+      <StyleSection />
+
       {/* 文字态压缩为小卡 */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
         <Card title="当前状态" asOf={as_of} icon={<Gauge size={15} />}>
           <KV k="最新收盘" v={fmtNum(p.close)} />
           <KV k="当日涨跌" v={fmtPct(p.pct_change_pct)} tone={p.pct_change_pct == null ? undefined : p.pct_change_pct >= 0 ? 'up' : 'down'} />
@@ -539,6 +687,9 @@ function Body({
             <p className="text-muted">未来 7 天无已知固定政策日历</p>
           )}
         </Card>
+
+        {/* 关键价位 (v5) — 次日计划的价位地图, 随所选指数联动 */}
+        {data.levels && <LevelsCard levels={data.levels} indexName={indexName} />}
       </div>
     </div>
   )
@@ -615,6 +766,7 @@ export function MarketOverviewTab() {
         </div>
       ) : q.data ? (
         <>
+          <DigestStrip />
           <SentimentStrip />
           <Body
             data={q.data}

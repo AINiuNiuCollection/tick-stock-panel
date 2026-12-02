@@ -330,6 +330,94 @@ def refresh_events(pages: int = 40, since_days: int = 7):
     return {"fetched": len(drafts), "added": added, "skipped": len(skipped)}
 
 
+def _levels_payload(kline: pl.DataFrame) -> dict | None:
+    """关键价位表 (交易员次日计划用): MA20/60/250 + 250日高低 + 年内高低 + 现价距离%。
+
+    只呈现价位与距离事实, 不做任何方向判断 (零预测性铁律)。
+    均线严格要求数据足够 (不足该窗口不出行, 不用短样本均值冒充)。
+    """
+    if kline.is_empty():
+        return None
+    latest = float(kline["close"][-1])
+    as_of = kline["date"][-1]
+
+    def _row(label: str, value: float | None) -> dict | None:
+        if value is None or value != value:  # None 或 NaN
+            return None
+        dist = None if value == 0 else round((latest - value) / value * 100, 2)
+        return {"label": label, "value": round(float(value), 2), "dist_pct": dist}
+
+    rows: list[dict] = []
+    for w in (20, 60, 250):
+        if kline.height >= w:
+            r = _row(f"MA{w}", float(kline["close"].tail(w).mean()))
+            if r:
+                rows.append(r)
+    last250 = kline.tail(250)
+    for label, col in (("250日最高", "high"), ("250日最低", "low")):
+        r = _row(label, float(last250[col].max() if col == "high" else last250[col].min()))
+        if r:
+            rows.append(r)
+    ytd = kline.filter(pl.col("date").dt.year() == as_of.year)
+    if not ytd.is_empty():
+        for label, col in (("年内最高", "high"), ("年内最低", "low")):
+            r = _row(label, float(ytd[col].max() if col == "high" else ytd[col].min()))
+            if r:
+                rows.append(r)
+    if not rows:
+        return None
+    return {"close": round(latest, 2), "as_of": as_of.isoformat(), "rows": rows}
+
+
+def _style_ratio(df_small: pl.DataFrame, df_large: pl.DataFrame, window: int) -> dict:
+    """大小盘风格比价 — 小盘/大盘收盘比 rebased 100, 附两指数各自 rebased 序列 (纯函数)。"""
+    empty = {"available": False, "dates": [], "ratio": [], "small": [], "large": [], "n": 0}
+    if df_small.is_empty() or df_large.is_empty():
+        return empty
+    j = (
+        df_small.select(["date", "close"])
+        .join(df_large.select(["date", "close"]), on="date", how="inner", suffix="_large")
+        .sort("date")
+        .tail(window)
+    )
+    if j.is_empty():
+        return empty
+    small = j["close"].to_list()
+    large = j["close_large"].to_list()
+    ratio = [s / l for s, l in zip(small, large) if l]
+    if not ratio:
+        return empty
+    base_s, base_l, base_r = small[0], large[0], ratio[0]
+    return {
+        "available": True,
+        "dates": [d.isoformat() for d in j["date"].to_list()],
+        "ratio": [round(r / base_r * 100, 4) for r in ratio],
+        "small": [round(s / base_s * 100, 4) for s in small],
+        "large": [round(l / base_l * 100, 4) for l in large],
+        "last_ratio": round(ratio[-1] / base_r * 100, 4),
+        "ratio_chg_pct": round((ratio[-1] / ratio[0] - 1) * 100, 2),
+        "n": j.height,
+    }
+
+
+@router.get("/style")
+def market_style(
+    small: str = "932000.SH",
+    large: str = "000300.SH",
+    window: int = 250,
+):
+    """大小盘风格比价 (v5) — 小盘/大盘收盘比 rebased 100, 判断风格切换的事实基准。"""
+    if not (20 <= window <= 500):
+        raise HTTPException(400, "window 需在 20..500")
+    df_s = load_index_daily(small, _FULL_START, _FULL_END)
+    df_l = load_index_daily(large, _FULL_START, _FULL_END)
+    if df_s.is_empty():
+        raise HTTPException(404, f"本地无指数 {small} 日K数据")
+    if df_l.is_empty():
+        raise HTTPException(404, f"本地无指数 {large} 日K数据")
+    return {"small_symbol": small, "large_symbol": large, "window": window, **_style_ratio(df_s, df_l, window)}
+
+
 @router.get("/overview")
 def market_overview(
     index_symbol: str = "000001.SH",
@@ -474,6 +562,7 @@ def market_overview(
             "ma250_dev_pct": None if ma[250] is None else round((latest - ma[250]) / ma[250] * 100, 2),
         },
         "ma20_streak": streak_above,
+        "levels": _levels_payload(kline),
         "volume": volume,
         "czsc": {
             "daily_bi_direction": current_bi_direction(kline, index_symbol, as_of),
