@@ -2633,6 +2633,8 @@ export const api = {
         large,
       }).toString()}`,
     ),
+  marketStyleCompass: (window = 250) =>
+    request<MarketStyleCompassResponse>(`/api/market/style_compass?window=${window}`),
   marketSentiment: (limit = 250) =>
     request<MarketSentimentResponse>(`/api/market/sentiment?limit=${limit}`),
   marketPatterns: () =>
@@ -5104,6 +5106,33 @@ export interface MarketStyleResponse {
   last_ratio?: number
   ratio_chg_pct?: number
   n: number
+}
+
+/** 风格罗盘: 参考指数组同基归一叠加 + 风格对比值 (券商/银行=风险偏好, 中证2000/沪深300=大小盘) */
+export interface MarketStyleCompassPair {
+  label: string
+  left: string
+  right: string
+  numerator: { symbol: string; name: string }
+  denominator: { symbol: string; name: string }
+  available: boolean
+  dates?: string[]
+  ratio?: number[]
+  ma20?: (number | null)[]
+  last_ratio?: number
+  ratio_chg_pct?: number
+  percentile?: number
+  num_chg_pct?: number | null
+  den_chg_pct?: number | null
+  n: number
+}
+
+export interface MarketStyleCompassResponse {
+  window: number
+  as_of: string
+  names: Record<string, string>
+  overlay: { available: boolean; dates: string[]; series: Record<string, number[]>; n: number }
+  pairs: Record<'risk_appetite' | 'size_rotation', MarketStyleCompassPair>
 }
 
 export interface MarketOverviewResponse {

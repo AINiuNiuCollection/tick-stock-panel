@@ -418,6 +418,164 @@ def market_style(
     return {"small_symbol": small, "large_symbol": large, "window": window, **_style_ratio(df_s, df_l, window)}
 
 
+# ---------------------------------------------------------------------------
+# 风格罗盘 — 参考指数组同基归一 + 风格对比值 (券商/银行=风险偏好, 中证2000/沪深300=大小盘)
+# ---------------------------------------------------------------------------
+
+_STYLE_COMPASS_INDICES: tuple[tuple[str, str], ...] = (
+    ("399975.SZ", "证券公司"),
+    ("399986.SZ", "中证银行"),
+    ("932000.SH", "中证2000"),
+    ("000300.SH", "沪深300"),
+)
+
+_STYLE_COMPASS_PAIRS: tuple[dict, ...] = (
+    {
+        "key": "risk_appetite",
+        "label": "券商/银行",
+        "left": "防御",
+        "right": "进攻",
+        "numerator": ("399975.SZ", "证券公司"),
+        "denominator": ("399986.SZ", "中证银行"),
+    },
+    {
+        "key": "size_rotation",
+        "label": "中证2000/沪深300",
+        "left": "大盘",
+        "right": "小盘",
+        "numerator": ("932000.SH", "中证2000"),
+        "denominator": ("000300.SH", "沪深300"),
+    },
+)
+
+
+def _rebased_closes(df: pl.DataFrame) -> pl.DataFrame:
+    """close 序列 rebased 100 (首日=100)。空表/首值为 0 原样返回空。"""
+    if df.is_empty():
+        return df
+    base = float(df["close"][0])
+    if not base:
+        return df.head(0)
+    return df.with_columns((pl.col("close") / base * 100).alias("close"))
+
+
+def _compass_pair(
+    df_num: pl.DataFrame,
+    df_den: pl.DataFrame,
+    window: int,
+    chg_days: int = 20,
+) -> dict:
+    """风格对 — 分子/分母收盘比 rebased 100 + MA20 + 窗口内分位 + 20日相对强弱 (纯函数)。
+
+    percentile: 末值比值在窗口内的分位 (0-100), 高位=该风格走极端, 交易员用于
+    判断风格切换是否已到拥挤区; rel_chg: 分子与分母近 chg_days 日涨跌幅之差,
+    正值=右侧风格 (如进攻/小盘) 占优。
+    """
+    ma_window = 20
+    empty = {"available": False, "ratio": [], "ma20": [], "n": 0}
+    if df_num.is_empty() or df_den.is_empty():
+        return empty
+    j = (
+        df_num.select(["date", "close"])
+        .join(df_den.select(["date", "close"]), on="date", how="inner", suffix="_den")
+        .sort("date")
+        .tail(window)
+    )
+    if j.is_empty() or j.height < 2:
+        return empty
+    num = j["close"].to_list()
+    den = j["close_den"].to_list()
+    ratio = [n / d for n, d in zip(num, den) if d]
+    if not ratio:
+        return empty
+    base_r = ratio[0]
+    rebased = [r / base_r * 100 for r in ratio]
+    ma = pl.Series(rebased).rolling_mean(ma_window).round(4).to_list()
+    last = rebased[-1]
+    sorted_r = sorted(rebased)
+    rank = sum(1 for r in sorted_r if r <= last)
+    c = min(chg_days, len(num) - 1)
+    num_chg = (num[-1] / num[-1 - c] - 1) * 100 if num[-1 - c] else None
+    den_chg = (den[-1] / den[-1 - c] - 1) * 100 if den[-1 - c] else None
+    return {
+        "available": True,
+        "dates": [d.isoformat() for d in j["date"].to_list()],
+        "ratio": [round(r, 4) for r in rebased],
+        "ma20": ma,
+        "last_ratio": round(last, 4),
+        "ratio_chg_pct": round((ratio[-1] / ratio[0] - 1) * 100, 2),
+        "percentile": round(rank / len(sorted_r) * 100, 1),
+        "num_chg_pct": round(num_chg, 2) if num_chg is not None else None,
+        "den_chg_pct": round(den_chg, 2) if den_chg is not None else None,
+        "n": j.height,
+    }
+
+
+def _compass_series(frames: dict[str, pl.DataFrame], window: int) -> dict:
+    """多指数公共交易日 inner join 后各自 rebased 100 (纯函数)。
+
+    公共日期对齐保证叠加图共享 x 轴 — 谁在上面谁就是窗口内强风格, 无需读数。"""
+    if not frames:
+        return {"available": False, "dates": [], "series": {}, "n": 0}
+    joined: pl.DataFrame | None = None
+    for symbol, df in frames.items():
+        part = df.select(["date", "close"]).sort("date")
+        joined = part.rename({"close": symbol}) if joined is None else joined.join(
+            part.rename({"close": symbol}), on="date", how="inner"
+        )
+    if joined is None or joined.is_empty():
+        return {"available": False, "dates": [], "series": {}, "n": 0}
+    joined = joined.sort("date").tail(window)
+    dates = [d.isoformat() for d in joined["date"].to_list()]
+    series: dict[str, list[float]] = {}
+    for symbol in frames:
+        col = joined[symbol]
+        base = float(col[0])
+        if not base:
+            continue
+        series[symbol] = [round(v / base * 100, 4) for v in col.to_list()]
+    return {"available": bool(series), "dates": dates, "series": series, "n": joined.height}
+
+
+@router.get("/style_compass")
+def market_style_compass(window: int = 250):
+    """风格罗盘 — 参考指数组同基归一 + 两组风格比值 (事实性呈现, 零预测)。
+
+    series: 券商/银行/中证2000/沪深300 四指数 rebased 100 (公共交易日);
+    pairs: 券商/银行 (风险偏好) 与 中证2000/沪深300 (大小盘) 比值序列,
+    各附 MA20 / 窗口内分位 / 近20日相对强弱。单指数缺数据时对应维度
+    available=false, 不影响其余维度。"""
+    if not (20 <= window <= 500):
+        raise HTTPException(400, "window 需在 20..500")
+    frames = {
+        sym: load_index_daily(sym, _FULL_START, _FULL_END)
+        for sym, _name in _STYLE_COMPASS_INDICES
+    }
+    available_frames = {s: df for s, df in frames.items() if not df.is_empty()}
+    as_of = ""
+    for df in available_frames.values():
+        as_of = max(as_of, df["date"].max().isoformat())
+    pairs = {}
+    for p in _STYLE_COMPASS_PAIRS:
+        num_sym, den_sym = p["numerator"][0], p["denominator"][0]
+        res = _compass_pair(frames.get(num_sym, pl.DataFrame()), frames.get(den_sym, pl.DataFrame()), window)
+        pairs[p["key"]] = {
+            "label": p["label"],
+            "left": p["left"],
+            "right": p["right"],
+            "numerator": {"symbol": p["numerator"][0], "name": p["numerator"][1]},
+            "denominator": {"symbol": p["denominator"][0], "name": p["denominator"][1]},
+            **res,
+        }
+    return {
+        "window": window,
+        "as_of": as_of,
+        "names": {sym: name for sym, name in _STYLE_COMPASS_INDICES},
+        "overlay": _compass_series(available_frames, window),
+        "pairs": pairs,
+    }
+
+
 @router.get("/overview")
 def market_overview(
     index_symbol: str = "000001.SH",

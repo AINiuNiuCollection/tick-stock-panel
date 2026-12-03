@@ -10,13 +10,14 @@
 import { useEffect, useRef, useState } from 'react'
 import * as echarts from 'echarts'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, CalendarDays, ClipboardList, Crosshair, Gauge, Loader2, Scale, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
+import { Activity, CalendarDays, ClipboardList, Compass, Crosshair, Gauge, Loader2, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
 import {
   api,
   type MarketLevels,
   type MarketOverviewResponse,
   type MarketSentimentResponse,
-  type MarketStyleResponse,
+  type MarketStyleCompassPair,
+  type MarketStyleCompassResponse,
   type MarketThermometerRow,
 } from '@/lib/api'
 import { useTheme } from '@/lib/theme'
@@ -329,68 +330,197 @@ function LevelsCard({ levels, indexName }: { levels: MarketLevels; indexName?: s
   )
 }
 
-/** 大小盘风格比价 — 小盘/大盘收盘比 rebased 100; 事实性呈现风格切换幅度。 */
-function StyleSection() {
+/** 风格罗盘固定配色 — 线色即指数身份, 比值线沿用分子色 (语义一致)。 */
+const COMPASS_COLORS: Record<string, string> = {
+  '399975.SZ': '#e24b4a', // 证券公司 红
+  '399986.SZ': '#1d9e75', // 中证银行 绿
+  '932000.SH': '#f59e0b', // 中证2000 琥珀
+  '000300.SH': '#8b5cf6', // 沪深300 紫
+}
+
+/** 风格罗盘 — 参考指数同基归一 + 券商/银行(风险偏好) 与 中证2000/沪深300(大小盘) 比值。
+ *  徽章行先给结论 (谁强谁弱+分位), 图再给过程; 数据缺失时静默不占版面。 */
+function StyleCompassSection() {
   const q = useQuery({
-    queryKey: ['market-style', 250],
-    queryFn: () => api.marketStyle(250),
+    queryKey: ['market-style-compass', 250],
+    queryFn: () => api.marketStyleCompass(250),
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
-  // 数据缺失/404 时静默降级 (不占版面), 查询层已与温度计并行
-  if (q.isLoading || q.isError || !q.data?.available) return null
-  return <StyleChart data={q.data} />
-}
-
-function StyleChart({ data: d, height = 220 }: { data: MarketStyleResponse; height?: number }) {
-  const theme = useTheme()
-  const nameOf = (s: string) => CORE_INDEX_OPTIONS.find((o) => o.symbol === s)?.name ?? s
-  const smallName = nameOf(d.small_symbol)
-  const largeName = nameOf(d.large_symbol)
-  const option: echarts.EChartsCoreOption = {
-    tooltip: { trigger: 'axis' },
-    legend: { top: 0, data: [`${smallName}/${largeName} 比价`, smallName, largeName], textStyle: { color: theme === 'dark' ? '#fff' : '#27272A' } },
-    grid: { left: 8, right: 16, top: 26, bottom: 24, containLabel: true },
-    xAxis: { type: 'category', data: d.dates, axisLabel: { formatter: (v: string) => v.slice(0, 7) } },
-    yAxis: { type: 'value', scale: true, splitLine: { lineStyle: { color: '#eef0f3' } } },
-    series: [
-      {
-        name: `${smallName}/${largeName} 比价`,
-        type: 'line',
-        data: d.ratio,
-        showSymbol: false,
-        lineStyle: { width: 1.8, color: MA60_COLOR },
-        itemStyle: { color: MA60_COLOR },
-        markLine: {
-          silent: true,
-          symbol: 'none',
-          label: { show: false },
-          data: [{ yAxis: 100 }],
-          lineStyle: { color: '#94a3b8', type: 'dashed' },
-        },
-      },
-      { name: smallName, type: 'line', data: d.small, showSymbol: false, lineStyle: { width: 1, opacity: 0.5, color: UP_COLOR }, itemStyle: { color: UP_COLOR } },
-      { name: largeName, type: 'line', data: d.large, showSymbol: false, lineStyle: { width: 1, opacity: 0.5, color: DN_COLOR }, itemStyle: { color: DN_COLOR } },
-    ],
-  }
+  const d = q.data
+  if (q.isLoading || q.isError || !d) return null
+  const badges = (['risk_appetite', 'size_rotation'] as const)
+    .map((k) => d.pairs[k])
+    .filter((p) => p.available)
+  if (!d.overlay.available && badges.length === 0) return null
   return (
     <section className="rounded-lg border border-border bg-surface p-4">
       <header className="flex items-center justify-between">
         <h3 className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-          <Scale size={15} className="text-accent" />
-          大小盘风格 · {smallName}/{largeName} 比价
+          <Compass size={15} className="text-accent" />
+          风格罗盘 · 谁强谁弱一眼看懂
         </h3>
         <span className="text-[10px] text-muted">
-          基期=窗口首日 rebased 100 · 期间{' '}
-          <span className={`font-mono ${(d.ratio_chg_pct ?? 0) >= 0 ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'}`}>
-            {fmtPct(d.ratio_chg_pct ?? null)}
-          </span>{' '}
-          · 共 {d.n} 日 (小盘相对大盘)
+          同基归一 (窗口首日=100) · 比值线=分子/分母 rebased 100 · 截至 {d.as_of || '—'}
         </span>
       </header>
-      <div className="mt-2">{useChart(option, [d, theme], height)}</div>
+      {badges.length > 0 && (
+        <div className={`mt-2 grid gap-2 ${badges.length === 2 ? 'md:grid-cols-2' : ''}`}>
+          {badges.map((p) => (
+            <CompassBadge key={p.label} pair={p} />
+          ))}
+        </div>
+      )}
+      {d.overlay.available && <CompassChart data={d} height={320} />}
     </section>
   )
+}
+
+/** 风格天平徽章 — 指针位置=窗口内分位, 偏向强的一侧; 红涨绿跌, 分位极端时强调。 */
+function CompassBadge({ pair }: { pair: MarketStyleCompassPair }) {
+  const numChg = pair.num_chg_pct ?? 0
+  const denChg = pair.den_chg_pct ?? 0
+  const numStronger = numChg >= denChg
+  const pct = pair.percentile ?? 50
+  const extreme = pct >= 80 || pct <= 20
+  const upCls = 'text-red-600 dark:text-red-400'
+  const dnCls = 'text-green-600 dark:text-green-400'
+  const strongColor = numStronger ? COMPASS_COLORS[pair.numerator.symbol] : COMPASS_COLORS[pair.denominator.symbol]
+  return (
+    <div className="rounded-md border border-border px-3 py-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 font-medium text-foreground">{pair.left}</span>
+          <span className={`truncate font-mono ${denChg >= 0 ? upCls : dnCls}`}>
+            {pair.denominator.name} {fmtPct(pair.den_chg_pct)}
+          </span>
+        </span>
+        <span className="shrink-0 text-[10px] text-muted">{pair.label}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className={`truncate font-mono ${numChg >= 0 ? upCls : dnCls}`}>
+            {pair.numerator.name} {fmtPct(pair.num_chg_pct)}
+          </span>
+          <span className="shrink-0 font-medium text-foreground">{pair.right}</span>
+        </span>
+      </div>
+      <div className="relative mt-2 h-1.5 rounded bg-muted">
+        <div className="absolute left-1/2 top-1/2 h-3 w-px -translate-y-1/2 bg-border" />
+        <div
+          className="absolute top-1/2 h-3.5 w-2 -translate-x-1/2 -translate-y-1/2 rounded-sm"
+          style={{ left: `${Math.min(Math.max(pct, 2), 98)}%`, background: strongColor }}
+        />
+      </div>
+      <div className="mt-1.5 flex items-center justify-between text-[10px] text-muted">
+        <span>
+          近20日{' '}
+          <span className={numStronger ? upCls : dnCls}>
+            {numStronger ? `${pair.right} (分子) 占优` : `${pair.left} (分母) 占优`}
+          </span>
+        </span>
+        <span className={extreme ? 'font-medium text-foreground' : ''}>
+          窗口分位 <span className="font-mono">{pct.toFixed(0)}%</span>
+          {extreme ? (pct >= 80 ? ' · 风格偏极端' : ' · 风格偏极端') : ''}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+/** 罗盘主图 — 上 grid 四指数同基归一 (谁在上面谁是强风格), 下 grid 风格比值+MA20, tooltip 联动。 */
+function CompassChart({ data: d, height = 320 }: { data: MarketStyleCompassResponse; height?: number }) {
+  const theme = useTheme()
+  const dates = d.overlay.dates
+  // 仅收日期与叠加图完全对齐的比值进副图 (公共交易日契约), 防错位
+  const chartPairs = (['risk_appetite', 'size_rotation'] as const)
+    .map((k) => d.pairs[k])
+    .filter(
+      (p) =>
+        p.available &&
+        p.dates != null &&
+        p.ratio != null &&
+        p.dates.length === dates.length &&
+        p.dates.length > 0 &&
+        p.dates[0] === dates[0] &&
+        p.dates[p.dates.length - 1] === dates[dates.length - 1],
+    )
+  const txtColor = theme === 'dark' ? '#fff' : '#27272A'
+  const grids: object[] =
+    chartPairs.length > 0
+      ? [
+          { left: 8, right: 16, top: 44, height: '58%' },
+          { left: 8, right: 16, top: '76%', bottom: 22 },
+        ]
+      : [{ left: 8, right: 16, top: 44, bottom: 24 }]
+  const xAxes = grids.map((_, i) => ({
+    type: 'category' as const,
+    gridIndex: i,
+    data: dates,
+    axisLabel: { show: i === grids.length - 1, formatter: (v: string) => v.slice(0, 7) },
+  }))
+  const markBase100 = {
+    silent: true,
+    symbol: 'none',
+    label: { show: false },
+    data: [{ yAxis: 100 }],
+    lineStyle: { color: '#94a3b8', type: 'dashed' as const },
+  }
+  const series: object[] = []
+  for (const [sym, values] of Object.entries(d.overlay.series)) {
+    const color = COMPASS_COLORS[sym] ?? '#64748b'
+    series.push({
+      name: d.names[sym] ?? sym,
+      type: 'line',
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      data: values,
+      showSymbol: false,
+      lineStyle: { width: 1.6, color },
+      itemStyle: { color },
+      emphasis: { focus: 'series' },
+      markLine: markBase100,
+    })
+  }
+  chartPairs.forEach((p) => {
+    const color = COMPASS_COLORS[p.numerator.symbol] ?? '#64748b'
+    series.push({
+      name: `${p.label} 比值`,
+      type: 'line',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      data: p.ratio,
+      showSymbol: false,
+      lineStyle: { width: 1.8, color },
+      itemStyle: { color },
+      markLine: markBase100,
+    })
+    series.push({
+      name: `${p.label} MA20`,
+      type: 'line',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      data: p.ma20 ?? [],
+      showSymbol: false,
+      connectNulls: true,
+      lineStyle: { width: 1, type: 'dashed' as const, opacity: 0.65, color },
+      itemStyle: { color },
+    })
+  })
+  const option: echarts.EChartsCoreOption = {
+    animation: false,
+    tooltip: { trigger: 'axis', axisPointer: { type: 'line' } },
+    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    legend: { top: 0, type: 'scroll', textStyle: { color: txtColor } },
+    grid: grids,
+    xAxis: xAxes,
+    yAxis: grids.map((_, i) => ({
+      type: 'value',
+      gridIndex: i,
+      scale: true,
+      splitLine: { lineStyle: { color: '#eef0f3' } },
+    })),
+    series,
+  }
+  return <div className="mt-3">{useChart(option, [d, theme], height)}</div>
 }
 
 /** 情绪摘要条 — 连板梯队/涨跌家数一行速览; regime 未回算时降级为提示。 */
@@ -643,8 +773,8 @@ function Body({
         </section>
       </div>
 
-      {/* ④ 大小盘风格比价 (v5) — 自带查询, 数据缺失时静默不占版面 */}
-      <StyleSection />
+      {/* ④ 风格罗盘 (v6, 替代大小盘比价) — 徽章行给结论, 归一图+比值副图给过程; 数据缺失静默不占版面 */}
+      <StyleCompassSection />
 
       {/* 文字态压缩为小卡 */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
