@@ -133,15 +133,6 @@ export function Memo() {
     [items],
   )
 
-  const createMut = useMutation({
-    mutationFn: (body: Parameters<typeof api.createMemo>[0]) => api.createMemo(body),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['memo'] })
-      toast('已保存', 'success')
-    },
-    onError: () => toast('保存失败'),
-  })
-
   const updateMut = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: Record<string, unknown> }) =>
       api.updateMemo(id, patch),
@@ -482,13 +473,22 @@ export function Memo() {
             key="editor"
             editing={editing}
             onClose={closeEditor}
-            onSave={(body) => {
-              if (editing) {
-                updateMut.mutate({ id: editing.id, patch: body })
-              } else {
-                createMut.mutate(body)
+            onSave={async (body) => {
+              // 单次尝试; 失败返回 false, 编辑器保持打开并进入 30s×5 自动重试
+              try {
+                if (editing) {
+                  await api.updateMemo(editing.id, body)
+                  toast('已更新', 'success')
+                } else {
+                  await api.createMemo(body)
+                  toast('已保存', 'success')
+                }
+                qc.invalidateQueries({ queryKey: ['memo'] })
+                closeEditor()
+                return true
+              } catch {
+                return false
               }
-              closeEditor()
             }}
           />
         )}
@@ -643,13 +643,14 @@ function MemoCard({ item, selected, symbolNameMap, onToggleSelect, onEdit, onDel
               className="p-1.5 rounded hover:bg-elevated text-muted hover:text-accent transition-colors shrink-0"
               title="查看备忘录"
             >
-              <Eye className="h-3.5 w-3.5" />
+              <Eye className="h-7 w-7" />
             </button>
           </div>
           {/* 正文 HTML */}
           <div
+            onClick={onView}
             className={cn(
-              'text-sm text-foreground leading-relaxed memo-content-preview',
+              'text-sm text-foreground leading-relaxed memo-content-preview cursor-pointer',
               isDone && 'line-through opacity-50',
             )}
             dangerouslySetInnerHTML={{ __html: stripDangerousHtml(item.content) }}
@@ -684,22 +685,22 @@ function MemoCard({ item, selected, symbolNameMap, onToggleSelect, onEdit, onDel
             title={item.pinned ? '取消置顶' : '置顶'}
           >
             {item.pinned
-              ? <PinOff className="h-3.5 w-3.5" />
-              : <Pin className="h-3.5 w-3.5" />}
+              ? <PinOff className="h-7 w-7" />
+              : <Pin className="h-7 w-7" />}
           </button>
           <button
             onClick={onEdit}
             className="p-1 rounded hover:bg-elevated text-muted hover:text-accent"
             title="编辑"
           >
-            <Pencil className="h-3.5 w-3.5" />
+            <Pencil className="h-7 w-7" />
           </button>
           <button
             onClick={() => setConfirmDelete(true)}
             className="p-1 rounded hover:bg-elevated text-muted hover:text-red-500"
             title="删除"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-7 w-7" />
           </button>
         </div>
       </div>
@@ -849,6 +850,10 @@ function extractImagesFromContent(html: string): { src: string; alt: string }[] 
 }
 
 // ---- 全屏沉浸式富文本编辑器 ----
+// 保存失败自动重试: 间隔 30s, 最多 5 次; 编辑器保持打开内容不丢, 关闭编辑器=取消重试
+const SAVE_RETRY_INTERVAL_S = 30
+const SAVE_RETRY_MAX = 5
+
 interface EditorProps {
   editing: MemoEntry | null
   onClose: () => void
@@ -860,7 +865,7 @@ interface EditorProps {
     pinned: boolean
     related_symbol?: string[]
     related_strategy?: string[]
-  }) => void
+  }) => Promise<boolean>
 }
 
 function MemoEditor({ editing, onClose, onSave }: EditorProps) {
@@ -880,6 +885,10 @@ function MemoEditor({ editing, onClose, onSave }: EditorProps) {
   const [editingKChart, setEditingKChart] = useState<{ data: KChartData; element: HTMLElement } | null>(null)
   const [imgVersion, setImgVersion] = useState(0)
   const [lightboxSrc, setLightboxSrc] = useState<{ src: string; alt: string } | null>(null)
+  // 保存失败自动重试: retryState 非空 = 倒计时等待中; retryExhausted = 5 次重试用尽, 等用户手动重试
+  const [retryState, setRetryState] = useState<{ attempt: number; nextAt: number } | null>(null)
+  const [countdown, setCountdown] = useState(0)
+  const [retryExhausted, setRetryExhausted] = useState(false)
 
   const editorRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLInputElement>(null)
@@ -981,7 +990,8 @@ function MemoEditor({ editing, onClose, onSave }: EditorProps) {
     return [...new Set(matches.map(m => m.slice(1)))]
   }, [])
 
-  const handleSave = () => {
+  // 保存单次尝试: 失败进入 30s 自动重试 (编辑器保持打开, 内容不丢); 重试到点取编辑器当前内容再试
+  const attemptSave = useCallback(async (nextAttempt: number) => {
     const el = editorRef.current
     const htmlContent = el?.innerHTML?.trim() || ''
     const textContent = el?.textContent?.trim() || ''
@@ -992,7 +1002,7 @@ function MemoEditor({ editing, onClose, onSave }: EditorProps) {
     const inlineTags = extractTags(textContent)
     const allTags = [...new Set([...tags, ...inlineTags])]
 
-    onSave({
+    const ok = await onSave({
       title: title.trim(),
       content: htmlContent,
       tags: allTags,
@@ -1001,7 +1011,35 @@ function MemoEditor({ editing, onClose, onSave }: EditorProps) {
       related_symbol: relatedSymbol,
       related_strategy: relatedStrategy,
     })
-  }
+    if (ok) return // 成功路径由父组件 closeEditor
+    if (nextAttempt > SAVE_RETRY_MAX) {
+      setRetryState(null)
+      setRetryExhausted(true)
+      toast(`保存失败: 已自动重试 ${SAVE_RETRY_MAX} 次, 请检查服务后手动重试`, 'error')
+      return
+    }
+    setRetryExhausted(false)
+    setRetryState({ attempt: nextAttempt, nextAt: Date.now() + SAVE_RETRY_INTERVAL_S * 1000 })
+  }, [title, type, tags, relatedSymbol, relatedStrategy, editing, extractTags, onSave])
+
+  const handleSave = useCallback(() => { void attemptSave(1) }, [attemptSave])
+
+  // 自动重试倒计时: 每秒刷新剩余秒数, 到点重试一次 (等待期间继续编辑不丢, 重试取最新内容)
+  useEffect(() => {
+    if (!retryState) return
+    const tick = () => {
+      const remain = Math.ceil((retryState.nextAt - Date.now()) / 1000)
+      if (remain <= 0) {
+        setRetryState(null)
+        void attemptSave(retryState.attempt + 1)
+        return
+      }
+      setCountdown(remain)
+    }
+    tick()
+    const id = setInterval(tick, 1000)
+    return () => clearInterval(id)
+  }, [retryState, attemptSave])
 
   // ---- 富文本工具命令 ----
   const execCmd = useCallback((cmd: string, value?: string) => {
@@ -1533,12 +1571,30 @@ function MemoEditor({ editing, onClose, onSave }: EditorProps) {
           {/* 底部操作栏 */}
           <div className="flex items-center justify-between px-5 py-3 border-t border-border shrink-0">
             <div className="flex items-center gap-2 text-[11px] text-muted">
-              <kbd className="px-1.5 py-0.5 rounded border border-border bg-surface">Esc</kbd>
-              <span>关闭</span>
-              <kbd className="ml-2 px-1.5 py-0.5 rounded border border-border bg-surface">Ctrl+↵</kbd>
-              <span>保存</span>
+              {retryState ? (
+                <span className="text-red-500 font-medium">
+                  保存失败, {countdown}s 后自动重试 ({retryState.attempt}/{SAVE_RETRY_MAX}), 关闭编辑器将取消重试
+                </span>
+              ) : retryExhausted ? (
+                <span className="text-red-500 font-medium">保存失败: 自动重试已达上限, 请检查服务后重试</span>
+              ) : (
+                <>
+                  <kbd className="px-1.5 py-0.5 rounded border border-border bg-surface">Esc</kbd>
+                  <span>关闭</span>
+                  <kbd className="ml-2 px-1.5 py-0.5 rounded border border-border bg-surface">Ctrl+↵</kbd>
+                  <span>保存</span>
+                </>
+              )}
             </div>
             <div className="flex items-center gap-2">
+              {retryExhausted && (
+                <button
+                  onClick={handleSave}
+                  className="px-4 py-2 text-sm rounded-lg border border-red-300 text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/30 transition-colors"
+                >
+                  重试保存
+                </button>
+              )}
               <button
                 onClick={onClose}
                 className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-elevated transition-colors"

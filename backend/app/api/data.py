@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from app.enriched_generation import EnrichedPublication
 from app.indicators.pipeline import ENRICHED_COLUMNS
@@ -575,6 +575,8 @@ def _last_finished(job_label: str) -> str | None:
             cache["instruments"] = j["finished_at"]
         if "daily_days" in (j.get("result") or {}) and "pipeline" not in cache:
             cache["pipeline"] = j["finished_at"]
+        if "index_daily_rows" in (j.get("result") or {}) and "index_daily" not in cache:
+            cache["index_daily"] = j["finished_at"]
     with _last_finished_lock:
         _last_finished_cache = cache
     return cache.get(job_label)
@@ -614,6 +616,45 @@ def status(request: Request) -> dict:
         # 指标缓存就绪标志 (启动时 enriched 异步预热, 完成前为 false)
         "indicators_ready": getattr(request.app.state, "indicators_ready", True),
     }
+
+
+@router.get("/refresh_index_daily")
+def refresh_index_daily_status() -> dict:
+    """指数日K刷新状态 — running=已有数据任务在跑(前端按钮应禁用), last_finished=最近完成时间。"""
+    from app.services.pipeline_jobs import job_store
+
+    active = job_store.active_id()
+    return {
+        "running": active is not None,
+        "active_job_id": active,
+        "last_finished": _last_finished("index_daily"),
+    }
+
+
+@router.post("/refresh_index_daily")
+def refresh_index_daily_trigger() -> dict:
+    """手动触发指数日K同步 (大盘研究页「更新数据」按钮)。
+
+    与 17:00 调度共用模块级 index_refresh_task + _run_tracked 单飞槽:
+    - 已有活跃任务 → 409 (前端按钮本就禁用, 此为竞态兜底);
+    - 竞态窗口内 create() 单飞仍兜底, 后台线程直接跳过不并发。
+    后台线程执行, 请求立即返回; 完成后由 index_refresh_task 内的
+    _invalidate 刷新缓存, GET 轮询可见 last_finished 更新。
+    """
+    import threading
+
+    from app.jobs.daily_pipeline import _run_tracked, index_refresh_task
+    from app.services.pipeline_jobs import job_store
+
+    if job_store.active_id():
+        raise HTTPException(status_code=409, detail="已有数据任务在运行, 请稍后再试")
+    threading.Thread(
+        target=_run_tracked,
+        args=(index_refresh_task, "index_daily_refresh"),
+        name="index_daily_refresh_manual",
+        daemon=True,
+    ).start()
+    return {"status": "started"}
 
 
 @router.post("/clear")

@@ -10,7 +10,7 @@
  *   - 市场结构: /api/market/breadth 宽度 + sentiment 情绪合并面板 (v3-⑤/v4)
  *   - 历史规律: /api/market/patterns/stats 形态事件统计叙事 (v4)
  */
-import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { PageHeader } from '@/components/PageHeader'
 import { MarketCzscTab } from './MarketCzscTab'
 import { MarketEventsTab } from './MarketEventsTab'
@@ -29,9 +29,28 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: 'structure', label: '市场结构' },
   { key: 'patterns', label: '历史规律' },
 ]
+const DEFAULT_TAB: TabKey = 'overview'
+
+/** Tab 同步 URL (?tab=xxx) — 刷新/深链/分享保持视图上下文 (交易员每天固定看某几个 Tab)。 */
+function parseTab(v: string | null): TabKey {
+  return TABS.some((t) => t.key === v) ? (v as TabKey) : DEFAULT_TAB
+}
 
 export function MarketPage() {
-  const [tab, setTab] = useState<TabKey>('overview')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = parseTab(searchParams.get('tab'))
+  const setTab = (k: TabKey) => {
+    if (k === tab) return
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        if (k === DEFAULT_TAB) next.delete('tab')
+        else next.set('tab', k)
+        return next
+      },
+      { replace: true },
+    )
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0">

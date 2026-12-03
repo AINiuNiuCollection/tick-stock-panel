@@ -114,3 +114,12 @@ TickFlowStockPanel.app/
 TickFlowStockPanel-macos*.dmg
 TickFlowStockPanel-macos*.zip
 reports/cursor_tickflow_pro_rate_limit_p0.bundle
+
+# ===== AI 编码助手本地工作目录 =====
+.cac/
+
+# ===== 带日期后缀的工作文档 (审计报告/自检报告/排查记录/设计草稿, 与工程交付无关不入库) =====
+# 命名约定 *_YYYY-MM-DD*.md / .html; 正式文档不带日期后缀照常入库
+docs/*_20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]*
+# 无日期后缀的一次性工作图示
+docs/chanlun_divergence_diagram.html

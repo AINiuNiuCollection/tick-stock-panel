@@ -9,8 +9,8 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import * as echarts from 'echarts'
-import { useQuery } from '@tanstack/react-query'
-import { Activity, CalendarDays, ClipboardList, Compass, Crosshair, Gauge, Loader2, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Activity, CalendarDays, ClipboardList, Compass, Crosshair, Gauge, Loader2, RefreshCw, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
 import {
   api,
   type MarketLevels,
@@ -250,13 +250,25 @@ function KV({ k, v, tone }: { k: string; v: string; tone?: 'up' | 'down' }) {
   )
 }
 
-/** 复盘速览条 — 从温度计数据自动提炼当日事实要点 (零预测性铁律: 只陈述, 不判断)。
- *  复用 ['market-thermometer'] 缓存, 不产生额外请求。 */
+/** 今日焦点条 — 5 秒扫页拿到一句话结论 (零预测性铁律: 只陈述状态, 不判断方向)。
+ *  聚合温度计 (趋势位置/领涨领跌/量能) + 情绪阶段 + 风格罗盘分位, 全部复用既有
+ *  query 缓存 (['market-thermometer'] / ['market-sentiment',1] / ['market-style-compass',250])。 */
 function DigestStrip() {
   const q = useQuery({
     queryKey: ['market-thermometer'],
     queryFn: () => api.marketThermometer(),
     staleTime: 5 * 60 * 1000,
+  })
+  const sentQ = useQuery({
+    queryKey: ['market-sentiment', 1],
+    queryFn: () => api.marketSentiment(1),
+    staleTime: 5 * 60 * 1000,
+  })
+  const compassQ = useQuery({
+    queryKey: ['market-style-compass', 250],
+    queryFn: () => api.marketStyleCompass(250),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
   })
   if (q.isLoading || q.isError || !q.data?.rows.length) return null
   const rows = q.data.rows
@@ -268,11 +280,16 @@ function DigestStrip() {
   const aboveMa20 = rows.filter((r) => (r.ma20_dev ?? 0) > 0).length
   const extremeLow = rows.filter((r) => r.amt_level === 'extreme_low').length
   const extremeHigh = rows.filter((r) => r.amt_level === 'extreme_high').length
+  const sh = rows.find((r) => r.symbol === '000001.SH')
   const small = rows.find((r) => r.symbol === '932000.SH')
   const large = rows.find((r) => r.symbol === '000300.SH')
   const style20 =
     small?.pct_20d != null && large?.pct_20d != null ? small.pct_20d - large.pct_20d : null
   const items: string[] = []
+  // ① 趋势位置 — 交易员第一眼: 指数在生命线上还是线下
+  if (sh?.ma20_dev != null) {
+    items.push(`上证 MA20${sh.ma20_dev >= 0 ? '上方' : '下方'} ${fmtPct(sh.ma20_dev)}`)
+  }
   if (leader && leader !== laggard) {
     items.push(`领涨 ${leader.name} ${fmtPct(leader.pct_1d)}`)
     items.push(`领跌 ${laggard.name} ${fmtPct(laggard.pct_1d)}`)
@@ -286,11 +303,24 @@ function DigestStrip() {
         : '量能常态区间',
   )
   if (style20 != null) items.push(`小盘20日相对大盘 ${fmtPct(style20)}`)
+  // ② 情绪阶段 — regime 口径的状态标签 (冰点/回暖/亢奋…)
+  const phase = sentQ.data?.current?.phase_label ?? sentQ.data?.current?.phase
+  if (sentQ.data?.available && phase) items.push(`情绪阶段 ${phase}`)
+  // ③ 风格罗盘分位 — 比值在近250日窗口内的位置, ≥80/≤20 = 风格走极端
+  for (const [pair, label] of [
+    [compassQ.data?.pairs.risk_appetite, '风险偏好'],
+    [compassQ.data?.pairs.size_rotation, '大小盘'],
+  ] as const) {
+    if (pair?.available && pair.percentile != null) {
+      const extreme = pair.percentile >= 80 || pair.percentile <= 20
+      items.push(`${label} ${pair.percentile.toFixed(0)}% 分位${extreme ? '·风格极端' : ''}`)
+    }
+  }
   return (
     <div className="mx-5 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs">
       <span className="flex items-center gap-1 font-medium text-foreground">
         <ClipboardList size={13} className="text-accent" />
-        复盘速览
+        今日焦点
       </span>
       {items.map((t) => (
         <span key={t} className="text-foreground">
@@ -365,11 +395,17 @@ function StyleCompassSection() {
         </span>
       </header>
       {badges.length > 0 && (
-        <div className={`mt-2 grid gap-2 ${badges.length === 2 ? 'md:grid-cols-2' : ''}`}>
-          {badges.map((p) => (
-            <CompassBadge key={p.label} pair={p} />
-          ))}
-        </div>
+        <>
+          <div className={`mt-2 grid gap-2 ${badges.length === 2 ? 'md:grid-cols-2' : ''}`}>
+            {badges.map((p) => (
+              <CompassBadge key={p.label} pair={p} />
+            ))}
+          </div>
+          <p className="mt-1.5 text-[10px] text-muted">
+            分位 = 当前比值在近250日中的位置: ≥80% 或 ≤20% 表示风格已走到窗口期极端 (拥挤), 50% = 风格均衡;
+            指针偏向哪侧 = 近20日哪侧占优。
+          </p>
+        </>
       )}
       {d.overlay.available && <CompassChart data={d} height={320} />}
     </section>
@@ -825,6 +861,63 @@ function Body({
   )
 }
 
+/** 「更新数据」按钮 — 手动触发研究指数日K同步 (与每日 17:00 自动刷新同一任务/单飞槽)。
+ *  更新中禁用+转圈; 2s 轮询状态, 完成后失效全部 market 查询让各面板吃到新数据。
+ *  自动刷新失败漏数据时的人工兜底入口。 */
+function IndexRefreshButton() {
+  const qc = useQueryClient()
+  const [triggered, setTriggered] = useState(false)
+  const seenRunningRef = useRef(false)
+  const triggeredAtRef = useRef(0)
+  const q = useQuery({
+    queryKey: ['index-refresh-status'],
+    queryFn: () => api.indexRefreshStatus(),
+    refetchInterval: triggered ? 2000 : 30000,
+    staleTime: 0,
+  })
+  // running=false 且未触发时也可能有别的任务在跑 (GET 已返回), 以服务端为准;
+  // 触发后到首个 running=true 轮询之间用 triggered 兜底保持禁用。
+  const running = q.data ? q.data.running : triggered
+  useEffect(() => {
+    if (q.data?.running) seenRunningRef.current = true
+    if (!triggered) return
+    // 完成判定: 见过 running=true 且现在 running=false → 失效 market 系列重拉
+    if (seenRunningRef.current && q.data && !q.data.running) {
+      setTriggered(false)
+      seenRunningRef.current = false
+      qc.invalidateQueries({ queryKey: ['market'] })
+    } else if (Date.now() - triggeredAtRef.current > 10 * 60 * 1000) {
+      // 10 分钟兜底解除禁用 (任务从未注册的异常路径)
+      setTriggered(false)
+      seenRunningRef.current = false
+    }
+  }, [q.data, triggered, qc])
+  const onClick = async () => {
+    setTriggered(true)
+    triggeredAtRef.current = Date.now()
+    try {
+      await api.indexRefreshTrigger()
+    } catch {
+      // 409=已有任务在跑; 状态轮询会体现为更新中
+    }
+    q.refetch()
+  }
+  return (
+    <button
+      onClick={onClick}
+      disabled={running}
+      className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted hover:text-foreground disabled:opacity-50"
+      title="手动拉取研究指数日K至最新交易日 (与每日 17:00 自动刷新同一任务)"
+    >
+      {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+      {running ? '更新中…' : '更新数据'}
+      {!running && q.data?.last_finished && (
+        <span className="hidden text-[10px] text-muted md:inline">上次 {q.data.last_finished.slice(5, 16)}</span>
+      )}
+    </button>
+  )
+}
+
 export function MarketOverviewTab() {
   const theme = useTheme()
   const [symbol, setSymbol] = useState('000001.SH')
@@ -879,6 +972,7 @@ export function MarketOverviewTab() {
           ))}
         </select>
         {q.isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />}
+        <IndexRefreshButton />
       </div>
 
       {q.isLoading ? (

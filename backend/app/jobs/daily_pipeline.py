@@ -1193,6 +1193,52 @@ def _register_review_job(scheduler, repo, hour: int, minute: int) -> None:
     )
 
 
+def index_refresh_task(on_progress=None) -> dict:
+    """指数日K同步 — 17:00 调度与 POST /api/data/refresh_index_daily 手动触发共用。
+
+    拉取大盘研究页消费的全部指数 (RESEARCH_INDEX_SYMBOLS: 核心4+宽基9+券商/银行),
+    增量起点=本地 enriched 最新日期。repo/capabilities 经 app_state 延迟取用,
+    两条触发路径统一走 _run_tracked 单飞槽, 互斥免并发写分区。
+    """
+    emit = on_progress or _noop
+    from app.services.index_const import RESEARCH_INDEX_SYMBOLS
+
+    app_state = _get_app_state()
+    repo = getattr(app_state, "repo", None)
+    capset_live = getattr(app_state, "capabilities", None)
+    if repo is None or capset_live is None:
+        logger.warning("index daily refresh skipped: app state 未就绪 (repo/capabilities 缺失)")
+        emit("sync_index", 100, "app state 未就绪, 已跳过指数日K同步")
+        return {"index_daily_rows": 0, "skipped": True}
+    if not capset_live.has(Cap.KLINE_DAILY_BATCH):
+        logger.info("index daily refresh skipped: no KLINE_DAILY_BATCH")
+        emit("sync_index", 100, "无指数日K拉取能力, 已跳过")
+        return {"index_daily_rows": 0, "skipped": True}
+
+    from datetime import date, datetime, timedelta
+
+    index_dir = repo.store.data_dir / "kline_index_enriched"
+    index_dates = sorted(
+        d.name[5:] for d in index_dir.glob("date=*")
+        if d.is_dir() and d.name.startswith("date=")
+    ) if index_dir.exists() else []
+    today = date.today()
+    start = date.fromisoformat(index_dates[-1]) if index_dates else today - timedelta(days=365)
+    emit("sync_index", 0, f"指数日K同步 [{start} ~ {today}]…")
+    rows = index_sync.sync_and_persist_index_daily(
+        repo,
+        capset_live,
+        start_date=datetime.combine(start, datetime.min.time()),
+        end_date=datetime.combine(today, datetime.min.time()),
+        symbols_override=list(RESEARCH_INDEX_SYMBOLS),
+    )
+    repo.refresh_index_views()
+    _invalidate("index_daily")
+    _invalidate("index_enriched")
+    emit("done", 100, f"指数日K同步完成,{rows} 行")
+    return {"index_daily_rows": rows}
+
+
 def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOScheduler:
     """启动调度器。
 
@@ -1257,44 +1303,11 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
         replace_existing=True,
     )
 
-    # 每日 17:00 核心指数日K同步 — 独立于盘后管道, 保证大盘研究/总览数据每日更新。
-    # 只拉核心四只指数 (CORE_INDEX_SYMBOLS), 增量起点=本地 enriched 最新日期。
-    def _index_refresh_task(on_progress=None):
-        emit = on_progress or _noop
-        from app.services.index_const import CORE_INDEX_SYMBOLS
-
-        app_state = _get_app_state()
-        capset_live = getattr(app_state, "capabilities", None) or capset
-        if not capset_live.has(Cap.KLINE_DAILY_BATCH):
-            logger.info("index daily refresh skipped: no KLINE_DAILY_BATCH")
-            emit("sync_index", 100, "无指数日K拉取能力, 已跳过")
-            return {"index_daily_rows": 0, "skipped": True}
-
-        from datetime import date, datetime, timedelta
-
-        index_dir = repo.store.data_dir / "kline_index_enriched"
-        index_dates = sorted(
-            d.name[5:] for d in index_dir.glob("date=*")
-            if d.is_dir() and d.name.startswith("date=")
-        ) if index_dir.exists() else []
-        today = date.today()
-        start = date.fromisoformat(index_dates[-1]) if index_dates else today - timedelta(days=365)
-        emit("sync_index", 0, f"指数日K同步 [{start} ~ {today}]…")
-        rows = index_sync.sync_and_persist_index_daily(
-            repo,
-            capset_live,
-            start_date=datetime.combine(start, datetime.min.time()),
-            end_date=datetime.combine(today, datetime.min.time()),
-            symbols_override=list(CORE_INDEX_SYMBOLS),
-        )
-        repo.refresh_index_views()
-        _invalidate("index_daily")
-        _invalidate("index_enriched")
-        emit("done", 100, f"指数日K同步完成,{rows} 行")
-        return {"index_daily_rows": rows}
-
+    # 每日 17:00 研究指数日K同步 — 独立于盘后管道, 保证大盘研究/总览数据每日更新。
+    # 任务为模块级 index_refresh_task (与手动刷新按钮共用), 拉取清单
+    # RESEARCH_INDEX_SYMBOLS (核心4+宽基9+券商/银行), 增量起点=本地 enriched 最新日期。
     scheduler.add_job(
-        lambda: _run_tracked(_index_refresh_task, "index_daily_refresh"),
+        lambda: _run_tracked(index_refresh_task, "index_daily_refresh"),
         trigger=CronTrigger(day_of_week="mon-fri",
                             hour=17, minute=0,
                             timezone="Asia/Shanghai"),

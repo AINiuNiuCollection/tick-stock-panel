@@ -2635,6 +2635,12 @@ export const api = {
     ),
   marketStyleCompass: (window = 250) =>
     request<MarketStyleCompassResponse>(`/api/market/style_compass?window=${window}`),
+  indexRefreshStatus: () =>
+    request<{ running: boolean; active_job_id: string | null; last_finished: string | null }>(
+      '/api/data/refresh_index_daily',
+    ),
+  indexRefreshTrigger: () =>
+    request<{ status: string }>('/api/data/refresh_index_daily', { method: 'POST' }),
   marketSentiment: (limit = 250) =>
     request<MarketSentimentResponse>(`/api/market/sentiment?limit=${limit}`),
   marketPatterns: () =>
