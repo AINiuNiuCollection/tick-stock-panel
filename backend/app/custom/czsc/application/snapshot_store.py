@@ -15,6 +15,17 @@
          分区文件未被盘后管道重写 → 数据逐字节未变 → 快照即全量结果。
     仅对可指纹探测的本地数据源 (local_daily / index_daily) 开放免 fetch 命中;
     网络源 (primary/eastmoney) 无法廉价证明数据未变, 一律不落快照 (正确性优先)。
+
+治理 (缓存优化工程 G2, 2026-12-03, 用户裁定):
+    - 压缩: payload 落盘前 zlib 压缩 (实测快照库 5.4GB, pickled 分析结果
+      压缩率显著);
+    - schema v2: 表新增 symbol/freq 列 (GC 分组键); 版本 bump → v1 旧库
+      **作废重建** — 整库改名 .bak 留档, 新库从零开始 (不做逐行迁移,
+      旧快照本就因版本失配全部不可用);
+    - 目录可配置: settings.czsc_snapshot_dir (默认 data_dir/cache, 即运行
+      文件夹而非 C 盘);
+    - GC: 同 (symbol, freq) 只保留最近 N 条参数变体 (含旧 end_bucket 回测
+      键, 其 updated_at 更旧自然被清), 17:01 预热收尾调用 + VACUUM 归还空间。
 """
 from __future__ import annotations
 
@@ -24,6 +35,7 @@ import re
 import sqlite3
 import threading
 import time
+import zlib
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -33,7 +45,13 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 # 代码/存储结构版本: schema 变更、算法语义变更时 bump, 旧快照自动全量失效。
-SCHEMA_VERSION = 1
+# v2 (G2): payload 改 zlib 压缩 + 表增 symbol/freq 列 (GC 分组键)。
+SCHEMA_VERSION = 2
+
+_DB_FILENAME = "czsc_snapshots.db"
+
+# GC: 同 (symbol, freq) 保留最近 N 条参数变体
+_GC_KEEP_PER_GROUP = 2
 
 _PARTITION_RE = re.compile(r"^date=(\d{4}-\d{2}-\d{2})$")
 
@@ -51,10 +69,21 @@ _PROBEABLE_SOURCE_ROOTS: dict[str, str] = {
     "local_30m": "kline_30m",
 }
 
+# 频级作用根 (G1): local_minute 仓按 freq 分目录
+# data/kline_minute_czsc/{freq}/date=..., 探测时需拼上频级子目录。
+_FREQ_SCOPED_SOURCE_ROOTS: dict[str, str] = {
+    "local_minute": "kline_minute_czsc",
+}
 
-def _source_root(source: str) -> Path | None:
+
+def _source_root(source: str, freq: str | None = None) -> Path | None:
     dirname = _PROBEABLE_SOURCE_ROOTS.get(source)
-    return Path(settings.data_dir) / dirname if dirname else None
+    if dirname:
+        return Path(settings.data_dir) / dirname
+    dirname = _FREQ_SCOPED_SOURCE_ROOTS.get(source)
+    if dirname and freq:
+        return Path(settings.data_dir) / dirname / freq
+    return None
 
 
 def partition_probe(
@@ -105,11 +134,12 @@ def snapshot_data_probe(
 
     日线级 (周/月线由日线重采样) 探 kline_daily_enriched / kline_index_daily;
     30 分钟探自有 kline_30m 分区 (hive 布局与日线仓同构)。频级 → 源的
-    分派在调用方 (service._probe_data) 完成。
+    分派在调用方 (service._probe_data) 完成; local_minute (G1) 仓按
+    freq 分目录, 频级子目录在此拼接, 其余源 freq 参数不参与。
     """
-    if source not in _PROBEABLE_SOURCE_ROOTS:
+    if source not in _PROBEABLE_SOURCE_ROOTS and source not in _FREQ_SCOPED_SOURCE_ROOTS:
         return None
-    root = _source_root(source)
+    root = _source_root(source, freq)
     if root is None:
         return None
     return partition_probe(root, start, end)
@@ -140,16 +170,23 @@ def end_bucket(req) -> str:
 class SnapshotStore:
     """sqlite (WAL) 快照存取, 线程安全; 任何存储层异常静默降级为未命中。
 
-    表结构:
+    表结构 (schema v2):
         snapshots(key TEXT PK, schema_version INT, data_fingerprint TEXT,
-                  n_bars INT, last_bar_dt TEXT, updated_at REAL, payload BLOB)
+                  n_bars INT, last_bar_dt TEXT, updated_at REAL, payload BLOB,
+                  symbol TEXT, freq TEXT)
         prewarm_state(id INT PK CHECK(id=1), last_partition TEXT, updated_at REAL)
     """
 
     def __init__(self, db_path: Path | str | None = None) -> None:
-        path = Path(db_path) if db_path else Path(settings.data_dir) / "cache" / "czsc_snapshots.db"
+        if db_path is not None:
+            path = Path(db_path)
+        elif settings.czsc_snapshot_dir is not None:
+            path = Path(settings.czsc_snapshot_dir) / _DB_FILENAME
+        else:
+            path = Path(settings.data_dir) / "cache" / _DB_FILENAME
         path.parent.mkdir(parents=True, exist_ok=True)
         self._path = path
+        self._rebuild_if_legacy(path)
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -163,7 +200,9 @@ class SnapshotStore:
                 n_bars INTEGER,
                 last_bar_dt TEXT,
                 updated_at REAL NOT NULL,
-                payload BLOB NOT NULL
+                payload BLOB NOT NULL,
+                symbol TEXT,
+                freq TEXT
             )
             """
         )
@@ -177,6 +216,47 @@ class SnapshotStore:
             """
         )
         self._conn.commit()
+
+    @staticmethod
+    def _rebuild_if_legacy(path: Path) -> None:
+        """旧版本快照库作废重建 (G2, 用户裁定)。
+
+        库中存在 schema_version != 当前版本的行 (或库损坏不可读) 时:
+        整库改名 `<db>.bak` 留档 (不迁移 — 版本失配的旧快照本就全部不可
+        用, 5.4GB 死数据不值得逐行搬), 清掉旧库的 WAL/SHM 边车文件
+        (属于旧库, 残留会导致新库 WAL 恢复错乱), 新库从零开始。
+        """
+        if not path.exists():
+            return
+        try:
+            conn = sqlite3.connect(str(path))
+            try:
+                tables = {
+                    r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+                if "snapshots" not in tables:
+                    return  # 空壳/未建表 → 无旧数据, 直接复用
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM snapshots WHERE schema_version != ?",
+                    (SCHEMA_VERSION,),
+                ).fetchone()
+                if int(row[0]) == 0:
+                    return  # 已是当前版本 → 正常续用
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass  # 损坏/被锁不可读 → 走作废重建
+        bak = path.with_name(path.name + ".bak")
+        try:
+            path.replace(bak)
+            for suffix in ("-wal", "-shm"):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+            logger.warning(
+                "czsc snapshot db rebuilt (schema v%s): legacy db archived to %s",
+                SCHEMA_VERSION, bak.name,
+            )
+        except OSError as exc:
+            logger.warning("czsc snapshot db archive failed, reuse in place: %s", exc)
 
     # ---------- 快照读写 ----------
 
@@ -197,7 +277,12 @@ class SnapshotStore:
         import pickle
 
         try:
-            return pickle.loads(row[0])  # noqa: S301 — payload 仅本进程写入
+            blob = row[0]
+            try:
+                blob = zlib.decompress(blob)  # v2 起 payload 为 zlib 压缩
+            except zlib.error:
+                pass  # 容错: 未压缩 blob (v2 重建后理论上不存在)
+            return pickle.loads(blob)  # noqa: S301 — payload 仅本进程写入
         except Exception as exc:  # noqa: BLE001 — 损坏快照按未命中处理
             logger.warning("snapshot payload corrupt (treat as miss): %s", exc)
             return None
@@ -210,11 +295,13 @@ class SnapshotStore:
         *,
         n_bars: int | None = None,
         last_bar_dt: str | None = None,
+        symbol: str | None = None,
+        freq: str | None = None,
     ) -> None:
         import pickle
 
         try:
-            blob = pickle.dumps(payload)
+            blob = zlib.compress(pickle.dumps(payload), level=6)  # G2: 压缩落盘
         except Exception as exc:  # noqa: BLE001 — 不可序列化则放弃持久化
             logger.warning("snapshot payload not picklable, skip save: %s", exc)
             return
@@ -223,17 +310,21 @@ class SnapshotStore:
                 self._conn.execute(
                     """
                     INSERT INTO snapshots
-                        (key, schema_version, data_fingerprint, n_bars, last_bar_dt, updated_at, payload)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                        (key, schema_version, data_fingerprint, n_bars, last_bar_dt,
+                         updated_at, payload, symbol, freq)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(key) DO UPDATE SET
                         schema_version = excluded.schema_version,
                         data_fingerprint = excluded.data_fingerprint,
                         n_bars = excluded.n_bars,
                         last_bar_dt = excluded.last_bar_dt,
                         updated_at = excluded.updated_at,
-                        payload = excluded.payload
+                        payload = excluded.payload,
+                        symbol = excluded.symbol,
+                        freq = excluded.freq
                     """,
-                    (key, SCHEMA_VERSION, data_fingerprint, n_bars, last_bar_dt, time.time(), blob),
+                    (key, SCHEMA_VERSION, data_fingerprint, n_bars, last_bar_dt,
+                     time.time(), blob, symbol, freq),
                 )
                 self._conn.commit()
         except sqlite3.Error as exc:
@@ -253,6 +344,47 @@ class SnapshotStore:
                 row = self._conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()
             return int(row[0])
         except sqlite3.Error:
+            return 0
+
+    # ---------- GC (G2) ----------
+
+    def gc(self, *, keep_per_group: int = _GC_KEEP_PER_GROUP) -> int:
+        """同 (symbol, freq) 只保留最近 keep_per_group 条参数变体, 删除其余 + VACUUM。
+
+        - 按 updated_at 降序编号, 组内序号超限的 key 全部删除 — 旧 end_bucket
+          回测键 (活窗口键之外的历史回测快照) updated_at 更旧, 自然被清;
+        - symbol/freq 为空的行 (防御: v2 重建后不应存在) 一律清除;
+        - 删除后 VACUUM 归还磁盘空间 (sqlite 删除不收缩文件)。
+        任何异常静默降级返回 0, 不影响调用方 (prewarm 收尾)。
+        """
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT symbol, freq, key FROM snapshots "
+                    "WHERE symbol IS NOT NULL AND freq IS NOT NULL "
+                    "ORDER BY updated_at DESC"
+                ).fetchall()
+                seen: dict[tuple[str, str], int] = {}
+                doomed: list[str] = []
+                for symbol, freq, key in rows:
+                    grp = (symbol, freq)
+                    seen[grp] = seen.get(grp, 0) + 1
+                    if seen[grp] > keep_per_group:
+                        doomed.append(key)
+                legacy = self._conn.execute(
+                    "SELECT key FROM snapshots WHERE symbol IS NULL OR freq IS NULL"
+                ).fetchall()
+                doomed.extend(r[0] for r in legacy)
+                removed = len(set(doomed))
+                if doomed:
+                    self._conn.executemany(
+                        "DELETE FROM snapshots WHERE key = ?", [(k,) for k in set(doomed)]
+                    )
+                    self._conn.commit()
+                self._conn.execute("VACUUM")
+                return removed
+        except sqlite3.Error as exc:
+            logger.warning("snapshot gc failed (ignore): %s", exc)
             return 0
 
     # ---------- 17:01 预热水位 (节假日/周末自动跳过) ----------

@@ -96,14 +96,19 @@ class AnalyzeService:
     def _probe_data(self, req: AnalyzeRequest) -> dict[str, tuple[str, Any]]:
         """对可探测本地源做分区探测: source → (指纹, 最大分区日期)。"""
         from ..config import DAILY_LEVEL_FREQS as _DLF
+        from ..config import MINUTE_FREQS as _MF
 
         # 按频级分派可探测源: 日线级 (日/周/月, 分区同源) 探两个日K仓,
         # 30 分钟探自有 kline_30m 分区 (sync_chanlun_30m.py 同步);
+        # 分钟级 (5/15/30/60) 探 kline_minute_czsc/{freq} 本地仓 (G1),
+        # 30 分钟两仓都探 (链上 local_30m 优先、local_minute 兜缺口);
         # 其余频级无本地分区, 不可探测 → 恒走全量路径。
         if req.freq in _DLF:
             sources = ("local_daily", "index_daily")
         elif req.freq == "30分钟":
-            sources = ("local_30m",)
+            sources = ("local_30m", "local_minute")
+        elif req.freq in _MF:
+            sources = ("local_minute",)
         else:
             return {}
         from .snapshot_store import snapshot_data_probe
@@ -128,10 +133,17 @@ class AnalyzeService:
         from .snapshot_store import MAX_STALE_DAYS, _snapshot_key, end_bucket
 
         for source, (fp, max_d) in probes.items():
-            # 新鲜度门 (与 local_daily/index_daily 同一道门): 数据距 end 超
-            # 4 天时本地源不会返回, 快照同样不得命中 — 否则节假日本地源
-            # 让位网络源的场景下快照会给出与全量重算不同的结果。
-            if (req.end - max_d).days > MAX_STALE_DAYS:
+            # 新鲜度门 — 必须与源自己的门一致 (铁律: 快照命中不得给出与
+            # 全量重算不同的结果):
+            #   - local_daily/index_daily/local_30m: 4 天门 (本地源距 end
+            #     超 4 天即让位网络源, 快照同门);
+            #   - local_minute (G1): 同日门 (latest.date() >= end) — 分钟级
+            #     end=今天是盘中时间敏感视图, 本地缺 end 当日数据时源会让位
+            #     网络源, 快照同样不得命中。
+            if source == "local_minute":
+                if max_d < req.end:
+                    continue
+            elif (req.end - max_d).days > MAX_STALE_DAYS:
                 continue
             payload = store.load(
                 _snapshot_key(req.cache_key(), end_bucket=end_bucket(req)), fp
@@ -173,6 +185,8 @@ class AnalyzeService:
             result,
             n_bars=len(bars),
             last_bar_dt=last_dt,
+            symbol=req.symbol,  # G2: GC 分组键 (同 (symbol,freq) 保留最近 N 条)
+            freq=req.freq,
         )
         return None
 

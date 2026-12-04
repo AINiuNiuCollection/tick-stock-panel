@@ -411,6 +411,7 @@ def run_now(
         )
         if affected_symbols:
             _refresh_single_view(repo, "adj_factor")
+            _invalidate_czsc_minute_cache(affected_symbols)
             emit("sync_adj", 60, f"除权因子完成,新增 {len(affected_symbols)} 只个股")
             logger.info("sync_adj: [%s ~ %s] done, %d symbols", adj_start_str, adj_end_str, len(affected_symbols))
         else:
@@ -601,6 +602,7 @@ def run_now(
                             end_time=adj_end,
                         )
                         etf_adj_symbols = len(affected_etfs)
+                        _invalidate_czsc_minute_cache(list(affected_etfs))
                         emit("sync_index", 88, f"ETF 除权因子完成,{etf_adj_symbols} 只")
                     except Exception as e:  # noqa: BLE001
                         logger.warning("ETF adj_factor skipped: %s", e)
@@ -810,6 +812,27 @@ def warn_if_enriched_too_thin(data_dir: Path) -> int:
 def _refresh_views(repo: KlineRepository) -> None:
     """刷新所有 DuckDB 视图 —— 委托给 repository 的唯一权威实现 rebuild_views()。"""
     repo.rebuild_views()
+
+
+def _invalidate_czsc_minute_cache(symbols: list[str]) -> None:
+    """除权联动 (G1, 2026-12-03): 推高 czsc 分钟本地仓 stale_before 水位。
+
+    qfq 分钟数据在除权后整体失真 — 个股/ETF 发生除权时把该标的水位推到
+    今天, 本地仓读路径即刻过滤旧行, primary 下次分析全窗口重拉新 qfq。
+    O(1) 只写水位文件; 失败仅告警, 不阻断管道主流程。
+    """
+    if not symbols:
+        return
+    try:
+        from app.custom.czsc.adapters.kline.local_minute import (
+            invalidate_minute_symbols,
+        )
+
+        added = invalidate_minute_symbols(symbols)
+        if added:
+            logger.info("czsc 分钟仓除权失效: %d 只标的水位推至今天", added)
+    except Exception as exc:  # noqa: BLE001 — 失效失败不阻断管道
+        logger.warning("czsc minute cache invalidate failed: %s", exc)
 
 
 def _refresh_single_view(repo: KlineRepository, name: str) -> None:
