@@ -5,6 +5,10 @@
       不可用/为空时回退内置 provider (TickFlow)。
     - 分钟: preferences.get_minute_data_provider(); 自定义源需声明 minute 数据集,
       失败/为空时回退内置 provider, 最终由 chain 走东财兜底。
+
+分钟级本地仓 (缓存优化工程 G1, 2026-12-03): fetch 走 _fetch_minute_persistent —
+本地 kline_minute_czsc 仓覆盖充分时只从本地最新时刻起拉网络增量, 增量落盘
+(persist_minute_bars) 后与本地历史合并返回; 历史部分零请求, 重启不失效。
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ from typing import Any
 import polars as pl
 
 from ..indicators import attach_macd_from_pipeline
+from .local_minute import load_for_merge, persist_minute_bars, strip_symbol
 from .resample import resample_daily_frame
 
 logger = logging.getLogger(__name__)
@@ -43,27 +48,29 @@ class PrimaryKlineSource:
                 raw = self._fetch_daily(
                     symbol, start_dt, end_dt, preferences, custom_sources, get_builtin
                 )
-            else:
-                provider_freq = _MINUTE_FREQ_MAP.get(freq)
-                if provider_freq is None:
-                    logger.warning("primary provider unsupported freq: %s", freq)
+                if raw is None or raw.is_empty():
                     return None
-                raw = self._fetch_minute(
-                    symbol,
-                    start_dt,
-                    end_dt,
-                    provider_freq,
-                    preferences,
-                    custom_sources,
-                    get_builtin,
-                )
+                return self._normalize(raw, freq)
+
+            provider_freq = _MINUTE_FREQ_MAP.get(freq)
+            if provider_freq is None:
+                logger.warning("primary provider unsupported freq: %s", freq)
+                return None
+            return self._fetch_minute_persistent(
+                symbol,
+                freq,
+                start,
+                end,
+                start_dt,
+                end_dt,
+                provider_freq,
+                preferences,
+                custom_sources,
+                get_builtin,
+            )
         except Exception as exc:
             logger.warning("primary provider fetch failed for %s: %s", symbol, exc)
             return None
-
-        if raw is None or raw.is_empty():
-            return None
-        return self._normalize(raw, freq)
 
     def _fetch_daily(
         self,
@@ -153,6 +160,78 @@ class PrimaryKlineSource:
                 freq=provider_freq,
             )
         return raw
+
+    def _fetch_minute_persistent(
+        self,
+        symbol: str,
+        freq: str,
+        start: date,
+        end: date,
+        start_dt: datetime,
+        end_dt: datetime,
+        provider_freq: str,
+        preferences: Any,
+        custom_sources: Any,
+        get_builtin: Any,
+    ) -> pl.DataFrame | None:
+        """分钟级本地仓增强取数 (G1): 本地历史 + 网络增量合并, 增量落盘。
+
+        - 本地覆盖充分 (load_for_merge 覆盖门通过) → fetch_start 收紧到本地
+          最新时刻, 历史部分零网络请求;
+        - 本地已覆盖至 end → 直接返回本地 (零请求);
+        - 增量为空 (休市/非交易日) 且本地有数据 → 返回本地;
+        - 网络异常上抛由 fetch 兜底为 None → 让位东财, 不返回过期本地;
+        - 增量成功 → persist_minute_bars 落盘 (失败仅降级为不落盘),
+          与本地按 unique(symbol, dt) 合并后返回标准契约帧。
+        """
+        local_df: pl.DataFrame | None = None
+        fetch_start_dt = start_dt
+        fetched_from = start
+        merged = load_for_merge(symbol, freq, start, end)
+        if merged is not None:
+            local_df, latest = merged
+            fetch_start_dt = latest
+            fetched_from = latest.date()
+            # 本地已含 end 当日分区 → 零请求直接返回 (回测 end=过去日期时
+            # 该日常完整; end=今天时 local_minute 源已在链上游拦截, 此分支
+            # 兜直接调用 primary 的路径)。日期级比较 — 分区按日过滤下
+            # latest 的时刻恒 < end_dt(23:59:59), 时刻级比较永不可达。
+            if fetch_start_dt.date() >= end:
+                return strip_symbol(local_df)
+
+        raw = self._fetch_minute(
+            symbol,
+            fetch_start_dt,
+            end_dt,
+            provider_freq,
+            preferences,
+            custom_sources,
+            get_builtin,
+        )
+        if raw is None or raw.is_empty():
+            if local_df is not None:
+                return strip_symbol(local_df)  # 休市/非交易日: 增量为空 → 本地
+            return None
+        inc = self._normalize(raw, freq)
+        if inc is None or inc.is_empty():
+            if local_df is not None:
+                return strip_symbol(local_df)
+            return None
+        # 契约对齐: 分钟级返回/合并只用基础列 (排序 dt, 无 symbol)
+        inc = strip_symbol(inc)
+
+        try:
+            persist_minute_bars(symbol, freq, inc, fetched_from=fetched_from)
+        except Exception as exc:  # noqa: BLE001 — 落盘失败降级为仅返回不落盘
+            logger.warning("minute persist failed for %s %s: %s", symbol, freq, exc)
+
+        if local_df is None:
+            return inc
+        combined = pl.concat(
+            [local_df, inc.with_columns(pl.lit(symbol).alias("symbol"))],
+            how="diagonal_relaxed",
+        ).unique(subset=["symbol", "dt"], keep="last")
+        return strip_symbol(combined)
 
     def _normalize(self, raw: pl.DataFrame, freq: str) -> pl.DataFrame | None:
         try:
