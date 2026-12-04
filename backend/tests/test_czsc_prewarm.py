@@ -50,12 +50,13 @@ def test_prewarm_full_run_sets_watermark(prewarm_env):
     result = run_prewarm()
     assert result["ok"] == 3 and result["fail"] == 0
     assert result["partition"] == "2024-01-04"
-    # 全市场逐票走 analyze, 默认日线
-    assert sorted(prewarm_env["analyzed"]) == [
-        ("AAA.SZ", "日线"),
-        ("BBB.SZ", "日线"),
-        ("CCC.SZ", "日线"),
-    ]
+    # 全市场逐票逐频级 (日/周/月) 走 analyze, 一份水位覆盖三频级
+    assert len(prewarm_env["analyzed"]) == 9
+    assert set(prewarm_env["analyzed"]) == {
+        (sym, freq)
+        for sym in ("AAA.SZ", "BBB.SZ", "CCC.SZ")
+        for freq in ("日线", "周线", "月线")
+    }
     assert prewarm_env["store"].get_prewarm_watermark() == "2024-01-04"
 
 
@@ -76,7 +77,9 @@ def test_prewarm_limit_slices_symbol_pool(prewarm_env):
 
     result = run_prewarm(limit=2)
     assert result["ok"] == 2
-    assert len(prewarm_env["analyzed"]) == 2
+    # limit 切的是 symbol 池: 2 票 × 3 频级 = 6 次 analyze
+    assert len(prewarm_env["analyzed"]) == 6
+    assert {sym for sym, _freq in prewarm_env["analyzed"]} == {"AAA.SZ", "BBB.SZ"}
 
 
 def test_prewarm_skips_without_partitions(tmp_path, monkeypatch):

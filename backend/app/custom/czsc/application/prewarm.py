@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""czsc 全市场日线预热 — 交易日 17:01 定时全量计算并落 sqlite 快照。
+"""czsc 全市场日线级预热 (日/周/月线) — 交易日 17:01 定时全量计算并落 sqlite 快照。
 
 定位 (与 snapshot_store 配套):
     盘后管道 (15:35) 落盘新分区 → 分区指纹全变 → 全部快照失效。
@@ -38,10 +38,11 @@ logger = logging.getLogger(__name__)
 PREWARM_WORKERS = 4
 PREWARM_PROGRESS_STEP = 200
 
-# 只预热日线: 30 分钟虽已有本地分区 (kline_30m) 可指纹探测, 但预热符号池
-# 来自日K最新分区, 且预热收益集中在默认日线查询; 周/月线由用户查询时
-# 基于日线快照数据即时重算。
-PREWARM_FREQ = "日线"
+# 预热日线级三频 (G3): 日/周/月线同源自 kline_daily_enriched 分区指纹
+# (周/月线由日线重采样, 无独立分区), 一份水位覆盖三频级, 用户查询周/月
+# 线时同样快照免算; 30 分钟虽有本地分区 (kline_30m) 可指纹探测, 但预热
+# 符号池来自日K最新分区, 且收益集中在日线级查询, 暂不纳入。
+PREWARM_FREQS = ("日线", "周线", "月线")
 
 
 def _latest_symbols(max_partition_dir: str) -> list[str]:
@@ -61,7 +62,7 @@ def run_prewarm(
     workers: int = PREWARM_WORKERS,
     limit: int | None = None,
 ) -> dict[str, Any]:
-    """全市场日线预热: 逐票 analyze 全量路径落快照; 无新分区则跳过。
+    """全市场日线级 (日/周/月) 预热: 逐票逐频级 analyze 全量路径落快照; 无新分区则跳过。
 
     limit: 测试/演练用, 只预热前 N 只。
     """
@@ -101,8 +102,10 @@ def run_prewarm(
     done = ok = fail = 0
 
     def _analyze_one(sym: str) -> bool:
-        req = AnalyzeRequest(symbol=sym, freq=PREWARM_FREQ)
-        service.analyze(req)  # 内部: 快照命中则免算, 未命中则全量并落快照
+        # 逐频级全量分析 (内部: 快照命中则免算, 未命中则全量并落快照);
+        # 任一频级抛出即该票失败, 其余票不受影响。
+        for freq in PREWARM_FREQS:
+            service.analyze(AnalyzeRequest(symbol=sym, freq=freq))
         return True
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -120,6 +123,15 @@ def run_prewarm(
 
     # 水位推进到本次预热依据的最大分区日期; 下次触发若数据未变即整体跳过
     store.set_prewarm_watermark(max_iso)
-    logger.info("czsc prewarm done: ok=%d fail=%d partition=%s", ok, fail, max_iso)
+    # GC (G2): 清理旧参数变体/旧回测 end_bucket 快照 + VACUUM 归还空间;
+    # 放在预热后 — 此时本分区需要保留的快照刚写入, updated_at 最新, 不会被清
+    gc_removed = store.gc()
+    logger.info(
+        "czsc prewarm done: ok=%d fail=%d partition=%s gc_removed=%d",
+        ok, fail, max_iso, gc_removed,
+    )
     emit("done", 100, f"czsc 预热完成, 成功 {ok} 失败 {fail}")
-    return {"ok": ok, "fail": fail, "symbols": len(symbols), "partition": max_iso}
+    return {
+        "ok": ok, "fail": fail, "symbols": len(symbols),
+        "partition": max_iso, "gc_removed": gc_removed,
+    }
