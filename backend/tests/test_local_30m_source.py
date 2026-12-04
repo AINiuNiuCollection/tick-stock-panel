@@ -290,7 +290,7 @@ class TestLocal30mSource:
 
         names = [s.name for s in build_default_chain()._sources]
         assert names == [
-            "index_daily", "local_daily", "local_30m", "primary", "eastmoney",
+            "index_daily", "local_daily", "local_30m", "local_minute", "primary", "eastmoney",
         ]
 
     def test_r7_daily_probe_sources_unchanged(self, runtime_root):
