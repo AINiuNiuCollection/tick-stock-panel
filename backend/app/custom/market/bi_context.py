@@ -10,7 +10,8 @@
 
 性能: 单次 CZSC 全历史运行按 (symbol, 数据首末日期, 根数, 笔参数) 缓存,
 /events 系列请求只付一次成本; kline 来自 data.py 的 _RAW_CACHE, 缓存键与
-其指纹思路一致 (回填后首末日期/根数变化自动失效)。
+其指纹思路一致 (回填后首末日期/根数变化自动失效)。缓存本体为 LRU
+(上限 _BI_CACHE_MAX): 多标的/多参数长会话下防无上限增长 (缓存优化 G4)。
 
 口径注意: 全历史最终笔结构存在少量"事后修正"边缘情形 (缠论笔端点需确认
 K线), 作为事件背景披露可接受 — 与 B/S 点信号同级别的口径约束见
@@ -19,6 +20,7 @@ docs/czsc_audit_report 系列。
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from datetime import date
 
 import polars as pl
@@ -29,8 +31,31 @@ logger = logging.getLogger(__name__)
 # 1990s→今, 需放大约一个数量级覆盖全部 countable 事件日期。
 _FULL_MAX_BI_NUM = 2000
 
+# LRU 容量上限 (G4): 全历史笔序列单条约数十 KB (2000 笔), 2048 条封顶
+# 单进程驻留约百 MB 量级; 超限驱逐最久未用条目。
+_BI_CACHE_MAX = 2048
+
 # (symbol, first, last, n_rows, max_bi_num, min_bi_len) -> [(sdt, edt, dir), ...]
-_BI_CACHE: dict[tuple, tuple[tuple[date, date, str], ...] | None] = {}
+# OrderedDict 维护新近度: 尾部=最近使用, 头部=最久未用 (驱逐对象)。
+_BI_CACHE: OrderedDict[tuple, tuple[tuple[date, date, str], ...] | None] = (
+    OrderedDict()
+)
+
+
+def _cache_get(key: tuple):
+    """LRU 读: 命中刷新新近度 (移到尾部)。"""
+    if key in _BI_CACHE:
+        _BI_CACHE.move_to_end(key)
+        return _BI_CACHE[key]
+    return None
+
+
+def _cache_put(key: tuple, value) -> None:
+    """LRU 写: 覆盖/新增均置为最近使用, 超限驱逐最久未用条目。"""
+    _BI_CACHE[key] = value
+    _BI_CACHE.move_to_end(key)
+    while len(_BI_CACHE) > _BI_CACHE_MAX:
+        _BI_CACHE.popitem(last=False)
 
 
 def _run_bi_series(kline: pl.DataFrame, symbol: str, min_bi_len: int, max_bi_num: int):
@@ -47,14 +72,15 @@ def _run_bi_series(kline: pl.DataFrame, symbol: str, min_bi_len: int, max_bi_num
 
     first, last = kline["date"].min(), kline["date"].max()
     key = (symbol, str(first), str(last), kline.height, max_bi_num, min_bi_len)
-    if key in _BI_CACHE:
-        return _BI_CACHE[key]
+    cached = _cache_get(key)
+    if cached is not None or key in _BI_CACHE:
+        return cached
 
     bars = df_to_raw_bars(
         kline.rename({"date": "dt", "volume": "vol"}), "日线"
     )
     if not bars:
-        _BI_CACHE[key] = None
+        _cache_put(key, None)
         return None
     try:
         _fxs, bis, _signals = run_czsc(bars, max_bi_num=max_bi_num, min_bi_len=min_bi_len)
@@ -66,9 +92,9 @@ def _run_bi_series(kline: pl.DataFrame, symbol: str, min_bi_len: int, max_bi_num
         )
     except Exception as exc:  # noqa: BLE001 — 笔计算失败降级, 不影响事件统计
         logger.warning("bi_context run_czsc failed for %s: %s", symbol, exc)
-        _BI_CACHE[key] = None
+        _cache_put(key, None)
         return None
-    _BI_CACHE[key] = series
+    _cache_put(key, series)
     return series
 
 

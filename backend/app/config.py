@@ -168,6 +168,13 @@ class Settings(BaseSettings):
         default=None,
         description="chanlun-pro K线缓存目录 (sync_chanlun_30m.py 同步上游); 为空或不存在时 30m 同步静默跳过",
     )
+    # czsc 快照库目录 (缓存优化工程 G2) — 为空时默认 data_dir/cache (运行
+    # 文件夹, 非 C 盘); 可用 CZSC_SNAPSHOT_DIR 指定独立目录 (如大盘数据盘)。
+    # 库文件名固定 czsc_snapshots.db, 由 SnapshotStore 拼接。
+    czsc_snapshot_dir: Path | None = Field(
+        default=None,
+        description="czsc 分析快照 sqlite 库所在目录; 为空时用 data_dir/cache",
+    )
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> Settings:
@@ -175,6 +182,8 @@ class Settings(BaseSettings):
         if not self.data_dir.is_absolute():
             # 相对路径基于项目根目录解析，而非 CWD
             self.data_dir = (_PROJECT_ROOT / self.data_dir).resolve()
+        if self.czsc_snapshot_dir is not None and not self.czsc_snapshot_dir.is_absolute():
+            self.czsc_snapshot_dir = (_PROJECT_ROOT / self.czsc_snapshot_dir).resolve()
         if self.backtest_matrix_cache_max_mb <= 0:
             raise ValueError("backtest_matrix_cache_max_mb must be positive")
         if self.backtest_matrix_cache_prewarm_years <= 0:
