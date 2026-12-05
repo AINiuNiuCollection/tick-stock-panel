@@ -348,7 +348,7 @@ export function CzscParamsPanel({ initialSymbol = '', initialParams, actualWindo
         type="button"
         onClick={() => window.open('http://127.0.0.1:9900/', '_blank', 'noopener,noreferrer')}
         title="打开结构解盘 (新窗口)"
-        className="h-8 min-w-[80px] px-3 py-1 rounded-[3px] border border-border bg-base text-foreground text-sm font-normal leading-[1.42857143] transition-colors hover:border-accent hover:text-accent"
+        className="h-8 min-w-[80px] px-3 py-1 rounded-[3px] bg-accent text-white text-sm font-normal leading-[1.42857143] transition-colors hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"
       >
         结构解盘
       </button>
