@@ -344,6 +344,15 @@ export function CzscParamsPanel({ initialSymbol = '', initialParams, actualWindo
         {loading ? '分析中…' : '分析'}
       </button>
 
+      <button
+        type="button"
+        onClick={() => window.open('http://127.0.0.1:9900/', '_blank', 'noopener,noreferrer')}
+        title="打开结构解盘 (新窗口)"
+        className="h-8 min-w-[80px] px-3 py-1 rounded-[3px] border border-border bg-base text-foreground text-sm font-normal leading-[1.42857143] transition-colors hover:border-accent hover:text-accent"
+      >
+        结构解盘
+      </button>
+
       {/* ===== 设置抽屉 (右侧滑入, 仿 Settings 页分块卡片风格) =====
           均线实时应用 (onChange 立即触发 onMaPeriodsChange 更新图表);
           背驰/高级参数需手动点「分析」才生效 (后端计算)。 */}
