@@ -814,24 +814,38 @@ def compute_limit_signals(
         )
     else:
         authoritative_date = pl.col("date") == pl.col("date").max()
+    # 维表权威价合理性校验: ext.limit_up 是快照时点价, 与 as_of 行情日可能错位
+    # (例: 维表 as_of=12-04 但 limit_up=20.33 实为 12-02 价, 12-04 收盘 24.19 被
+    # 误判涨停 → 连板从 6 累加到 7)。权威价须落在理论价 ±2% 内才采用, 否则回退理论价。
+    _AUTH_TOL = 0.02
     if "limit_up" in df.columns:
         # >0 与实时路径 (_compute_limit_signals_today) 同守卫: 维表 limit_up 为 0
         # (数据源未提供该字段的占位值) 不是权威价, 直接采用会让 raw_close >= -0.005
         # 恒成立, 全部标的被判涨停。
-        effective_limit_up = pl.when(
-            authoritative_date
-            & pl.col("limit_up").is_not_null()
+        _up_reasonable = (
+            pl.col("limit_up").is_not_null()
             & (pl.col("limit_up") > 0)
             & (pl.col("limit_up") < _SENTINEL)
+            & (pl.col("_theoretical_limit_up") > 0)
+            & (pl.col("limit_up") >= pl.col("_theoretical_limit_up") * (1 - _AUTH_TOL))
+            & (pl.col("limit_up") <= pl.col("_theoretical_limit_up") * (1 + _AUTH_TOL))
+        )
+        effective_limit_up = pl.when(
+            authoritative_date & _up_reasonable
         ).then(pl.col("limit_up")).otherwise(pl.col("_theoretical_limit_up"))
     else:
         effective_limit_up = pl.col("_theoretical_limit_up")
     if "limit_down" in df.columns:
-        effective_limit_down = pl.when(
-            authoritative_date
-            & pl.col("limit_down").is_not_null()
+        _down_reasonable = (
+            pl.col("limit_down").is_not_null()
             & (pl.col("limit_down") > 0)
             & (pl.col("limit_down") < _SENTINEL)
+            & (pl.col("_theoretical_limit_down") > 0)
+            & (pl.col("limit_down") >= pl.col("_theoretical_limit_down") * (1 - _AUTH_TOL))
+            & (pl.col("limit_down") <= pl.col("_theoretical_limit_down") * (1 + _AUTH_TOL))
+        )
+        effective_limit_down = pl.when(
+            authoritative_date & _down_reasonable
         ).then(pl.col("limit_down")).otherwise(pl.col("_theoretical_limit_down"))
     else:
         effective_limit_down = pl.col("_theoretical_limit_down")
@@ -2339,12 +2353,17 @@ def _compute_limit_signals_today(df: pl.DataFrame, instruments: pl.DataFrame) ->
     has_authoritative_up = pl.lit(False)
     has_authoritative_down = pl.lit(False)
     no_price_limit = pl.lit(False)
+    # 与盘后路径同口径: 维表权威价须落在理论价 ±2% 内, 防止陈旧快照价被误用
+    _AUTH_TOL = 0.02
     if "limit_up" in df.columns:
         has_authoritative_up = (
             authoritative_date
             & pl.col("limit_up").is_not_null()
             & (pl.col("limit_up") > 0)
             & (pl.col("limit_up") < _SENTINEL)
+            & (limit_up_price > 0)
+            & (pl.col("limit_up") >= limit_up_price * (1 - _AUTH_TOL))
+            & (pl.col("limit_up") <= limit_up_price * (1 + _AUTH_TOL))
         )
         no_price_limit = (
             authoritative_date
@@ -2362,6 +2381,9 @@ def _compute_limit_signals_today(df: pl.DataFrame, instruments: pl.DataFrame) ->
             & pl.col("limit_down").is_not_null()
             & (pl.col("limit_down") > 0)
             & (pl.col("limit_down") < _SENTINEL)
+            & (limit_down_price > 0)
+            & (pl.col("limit_down") >= limit_down_price * (1 - _AUTH_TOL))
+            & (pl.col("limit_down") <= limit_down_price * (1 + _AUTH_TOL))
         )
         effective_limit_down = pl.when(
             has_authoritative_down

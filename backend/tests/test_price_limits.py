@@ -161,6 +161,38 @@ def _daily_limit_rows(current_close: float) -> pl.DataFrame:
     })
 
 
+def test_stale_authoritative_limit_price_falls_back_to_theoretical():
+    """维表 as_of 与行情日匹配但 limit_up 是陈旧价时必须回退理论价。
+
+    真实案例: 常山北明 12-04 维表 as_of=12-04 但 limit_up=20.33 (实为 12-02 价),
+    当日收盘 24.19 只涨 8.19% 未涨停, 却因 24.19>20.33 被误判涨停, 连板 6→7。
+    """
+    instruments = pl.DataFrame({
+        "symbol": ["600001.SH"],
+        "name": ["普通股"],
+        "limit_up": [9.0],       # 陈旧价: 前收10 → 理论涨停11.00, 9.0 偏低18%
+        "limit_down": [9.1],     # 合理价: 理论跌停9.00, 9.1 在±2%内 → 仍采用
+        "as_of": [date(2026, 7, 20)],
+    })
+    # 收盘 10.50: 未涨停(理论涨停 11.00), 但 > 陈旧价 9.0 → 若无校验会误判涨停
+    result = pipeline.compute_limit_signals(
+        _daily_limit_rows(10.50),
+        instruments,
+        needed={"signal_limit_up", "consecutive_limit_ups"},
+    )
+    assert result["signal_limit_up"][-1] is False
+    assert result["consecutive_limit_ups"][-1] == 0
+
+    # 真涨停 11.00 仍须判出 (回退理论价后正常工作)
+    sealed = pipeline.compute_limit_signals(
+        _daily_limit_rows(11.00),
+        instruments,
+        needed={"signal_limit_up", "consecutive_limit_ups"},
+    )
+    assert sealed["signal_limit_up"][-1] is True
+    assert sealed["consecutive_limit_ups"][-1] == 1
+
+
 @pytest.mark.parametrize(
     ("instrument_as_of", "expected"),
     [
