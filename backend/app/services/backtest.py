@@ -158,6 +158,7 @@ class BacktestService:
         start: date,
         end: date,
         asset_type: str = "stock",
+        kinds: list[str] | None = None,
     ) -> pd.DataFrame:
         """加载 [date × symbol] 价格面板 — Polars scan_parquet + 即时计算指标。
 
@@ -195,6 +196,30 @@ class BacktestService:
         df = compute_all(df)
         df = df.filter(pl.col("date") >= start)
 
+        # 自定义信号支持: kind 若不在固定信号种类中, 视为自定义信号 id,
+        # 物化其引用的注册表因子列并编译条件表达式 (AND 组合, 支持日期偏移)。
+        custom_cols: dict[str, str] = {}  # kind → 布尔列名
+        if kinds:
+            from app.strategy.custom_signals import (
+                build_expressions, column_name, load_all, materialize_factor_columns,
+            )
+            custom_kinds = [k for k in kinds
+                            if k not in _SIGNAL_COLS and k not in ("rsi_oversold", "rsi_overbought")]
+            if custom_kinds:
+                try:
+                    all_sigs = {s["id"]: s for s in load_all(self.repo.store.data_dir)}
+                    wanted = [all_sigs[k] for k in custom_kinds if k in all_sigs]
+                    if wanted:
+                        exprs = build_expressions(wanted)
+                        df = materialize_factor_columns(df, exprs)
+                        df = df.with_columns([e.alias(name) for name, e in exprs.items()])
+                        for k in custom_kinds:
+                            if k in all_sigs:
+                                custom_cols[k] = column_name(k)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("custom signal materialize failed: %s", e)
+        self._last_custom_cols = custom_cols  # 供 _build_signal_matrix 使用
+
         # 选择需要的列
         needed_cols = [
             "date", "symbol", "open", "high", "low", "close", "volume",
@@ -205,7 +230,7 @@ class BacktestService:
             "signal_n_day_high", "signal_n_day_low",
             "signal_boll_breakout_upper", "signal_boll_breakdown_lower",
             "signal_volume_surge",
-        ]
+        ] + list(custom_cols.values())
         existing = [c for c in needed_cols if c in df.columns]
         df = df.select(existing)
 
@@ -223,12 +248,20 @@ class BacktestService:
             return pd.DataFrame()
 
         # pivot 成 [date × symbol] 形式
+        # 自定义信号列 (csg_ 前缀) 在 _load_panel 已物化为布尔列
+        custom_kind_cols = getattr(self, "_last_custom_cols", {}) or {}
         result = None
         for kind in kinds:
             mat = None
             if kind in _SIGNAL_COLS:
                 col = _SIGNAL_COLS[kind]
                 mat = panel.pivot(index="date", columns="symbol", values=col).fillna(False).astype(bool)
+            elif kind in custom_kind_cols:
+                col = custom_kind_cols[kind]
+                if col in panel.columns:
+                    mat = panel.pivot(index="date", columns="symbol", values=col).fillna(False).astype(bool)
+                else:
+                    logger.warning("custom signal column missing in panel: %s", col)
             elif kind == "rsi_oversold":
                 mat = (panel.pivot(index="date", columns="symbol", values="rsi_14")
                        < config.rsi_oversold_threshold)
@@ -251,7 +284,10 @@ class BacktestService:
         vbt = _get_vbt()
         run_id = uuid.uuid4().hex[:10]
 
-        panel = self._load_panel(config.symbols, config.start, config.end, config.asset_type)
+        # 价格面板
+        close = panel.pivot(index="date", columns="symbol", values="close")
+        panel = self._load_panel(config.symbols, config.start, config.end, config.asset_type,
+                                 kinds=list(config.entries) + list(config.exits))
         if panel.empty:
             return BacktestResult(
                 run_id=run_id,

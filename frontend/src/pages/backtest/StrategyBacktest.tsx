@@ -792,13 +792,14 @@ function StrategyParamInput({ param, value, onChange }: {
   )
 }
 
-function StockPoolPicker({ value, onChange, assetType = 'stock' }: { value: string; onChange: (value: string) => void; assetType?: 'stock' | 'etf' }) {
+function StockPoolPicker({ value, onChange, assetType = 'stock' }: { value: string; onChange: (value: string) => void; assetType?: 'stock' | 'etf' | 'index' }) {
   const symbols = useMemo(() => value.split(',').map(s => s.trim()).filter(Boolean), [value])
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   const [symbolNames, setSymbolNames] = useState<Record<string, string>>({})
   const ref = useRef<HTMLDivElement>(null)
-  const searchAssetTypes = assetType === 'etf' ? 'stock,etf' : 'stock'
+  // 指数 tab: 搜指数 + ETF (指数不可直接交易, 实盘对应 ETF); ETF tab: 股票+ETF
+  const searchAssetTypes = assetType === 'index' ? 'index,etf' : assetType === 'etf' ? 'stock,etf' : 'stock'
   const search = useQuery({
     queryKey: QK.instrumentSearch(query, searchAssetTypes),
     queryFn: () => api.instrumentSearch(query, 20, searchAssetTypes),
@@ -2887,7 +2888,13 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed }: {
                         <button
                           key={t}
                           type="button"
-                          onClick={() => { setAssetType(t); setSelectedStrategy(null); setSymbols('') }}
+                          onClick={() => {
+                            setAssetType(t)
+                            setSymbols('')
+                            // 策略支持新资产类型时保留选中, 避免切 tab 后策略被无谓清空
+                            const supported = strategyDetail.data?.asset_types ?? ['stock']
+                            if (selectedStrategy && !supported.includes(t)) setSelectedStrategy(null)
+                          }}
                           className={`h-full px-3 text-xs font-medium transition-colors cursor-pointer
                             ${assetType === t ? 'bg-accent/10 text-accent' : 'text-muted hover:text-foreground'}`}
                         >
@@ -2897,7 +2904,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed }: {
                     </div>
                     <span className="text-[11px] text-muted/70">ETF 仅技术类策略,读 ETF enriched</span>
                   </div>
-                  <StockPoolPicker value={symbols} onChange={setSymbols} assetType={assetType === 'index' ? 'stock' : assetType} />
+                  <StockPoolPicker value={symbols} onChange={setSymbols} assetType={assetType} />
                   <div className="text-[11px] leading-5 text-muted">默认全市场回测，由基础过滤、策略条件和买卖触发器筛选；需要单票调试或自选池回测时再限定股票池。</div>
                 </ConfigSection>
               )}

@@ -72,6 +72,46 @@ def status():
     return {"available": True}
 
 
+def canonicalize_backtest_symbols(repo, symbols: list[str], asset_type: str) -> list[str]:
+    """回测入口的标的代码规范化: 无后缀的 6 位代码按维表补全 (如 000852 → 000852.SH)。
+
+    按 asset_type 优先查对应维表 (index/etf/stock), 避免跨市场同码冲突
+    (如 000852 在股票表是 000852.SZ 石化机械, 在指数表是 000852.SH 中证1000)。
+    """
+    order = {"index": ("index", "etf", "stock"), "etf": ("etf", "stock", "index"), "stock": ("stock", "etf", "index")}
+    lookup: dict[str, str] = {}
+    getters = {
+        "stock": repo.get_instruments,
+        "etf": repo.get_etf_instruments,
+        "index": repo.get_index_instruments,
+    }
+    for kind in order.get(asset_type, ("stock", "etf", "index")):
+        try:
+            df = getters[kind]()
+        except Exception:
+            continue
+        if df.is_empty() or "code" not in df.columns or "symbol" not in df.columns:
+            continue
+        for code, sym in zip(df["code"].to_list(), df["symbol"].to_list()):
+            if code and sym and code not in lookup:
+                lookup[str(code)] = str(sym)
+
+    result: list[str] = []
+    for raw in symbols:
+        s = str(raw).strip()
+        if not s:
+            continue
+        if "." in s:
+            result.append(s)
+        elif len(s) == 6 and s.isdigit() and s in lookup:
+            result.append(lookup[s])
+        elif len(s) == 6 and s.isdigit():
+            result.append(f"{s}.SH" if s.startswith("6") else f"{s}.SZ")
+        else:
+            result.append(s)
+    return result
+
+
 # ================================================================
 # 信号回测 (现有接口，保持不变)
 # ================================================================
@@ -97,9 +137,10 @@ def run(req: BacktestRequest, request: Request):
     svc = BacktestService(repo)
     end = req.end or date.today()
     start = req.start or (end - timedelta(days=365 * 3))
+    symbols = canonicalize_backtest_symbols(repo, req.symbols, req.asset_type)
 
     cfg = BacktestConfig(
-        symbols=req.symbols,
+        symbols=symbols,
         start=start,
         end=end,
         entries=req.entries,
@@ -384,10 +425,42 @@ def strategy_run(req: StrategyBacktestRequest, request: Request):
     start = _resolve_start(req, end, FACTOR_DEFAULT_DAYS)
     _guard_server_backtest_range(start, end)
     _guard_minute_strategy_backtest(request, req.strategy_id, start, req.asset_type)
+    symbols = canonicalize_backtest_symbols(request.app.state.repo, req.symbols, req.asset_type) if req.symbols else req.symbols
+
+    # 类型不匹配早报错: 指数代码配 asset_type=etf 等场景给出明确提示, 而非笼统"无数据"
+    if symbols:
+        try:
+            import polars as _pl
+            repo = request.app.state.repo
+            universes = {
+                "stock": repo.get_instruments(),
+                "etf": repo.get_etf_instruments(),
+                "index": repo.get_index_instruments(),
+            }
+            label = {"stock": "股票", "etf": "ETF", "index": "指数"}
+            current = universes.get(req.asset_type)
+            cur_syms = set(current["symbol"].to_list()) if current is not None and not current.is_empty() else set()
+            missing = [s for s in symbols if s not in cur_syms]
+            if cur_syms and missing:
+                hints = []
+                for kind in ("stock", "etf", "index"):
+                    if kind == req.asset_type:
+                        continue
+                    u = universes.get(kind)
+                    if u is None or u.is_empty() or "symbol" not in u.columns:
+                        continue
+                    hits = set(u.filter(_pl.col("symbol").is_in(missing))["symbol"].to_list())
+                    hints += [f"{s} 属于「{label[kind]}」, 请切换资产类型" for s in missing if s in hits]
+                if hints:
+                    raise HTTPException(status_code=400, detail="; ".join(sorted(set(hints))))
+        except HTTPException:
+            raise
+        except Exception:
+            pass  # 维表不可用时静默跳过, 交由回测引擎原有报错兜底
 
     cfg = StrategyBacktestConfig(
         strategy_id=req.strategy_id,
-        symbols=req.symbols if req.symbols else None,
+        symbols=symbols if symbols else None,
         start=start,
         end=end,
         params=req.params,
