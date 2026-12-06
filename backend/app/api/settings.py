@@ -1431,6 +1431,17 @@ def update_wecom_bot(req: WecomBotPrefsIn, request: Request) -> dict:
     }
 
 
+@router.get("/preferences/wecom-bot-status")
+def get_wecom_bot_status(request: Request) -> dict:
+    """智能机器人实时连接状态 — 供前端保存凭证后轮询。
+
+    长连接是异步建立的: PUT 保存时 start() 只拉起线程, _connected 要等
+    WebSocket 握手+鉴权后才为 True, 因此保存响应里的快照必然是 false。
+    """
+    bot_svc = getattr(request.app.state, "wecom_bot_service", None)
+    return {"wecom_bot_status": bot_svc.status() if bot_svc else {}}
+
+
 class WecomBotToggleIn(BaseModel):
     enabled: bool
 

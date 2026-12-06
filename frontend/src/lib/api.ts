@@ -2438,6 +2438,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ channel }),
     }),
+  getWecomBotStatus: () =>
+    request<{ wecom_bot_status: { connected: boolean; running: boolean; enabled: boolean; last_error: string } }>(
+      '/api/settings/preferences/wecom-bot-status',
+    ),
   updateWecomBot: (botId: string, secret: string, enabled: boolean = true) =>
     request<{
       wecom_bot_id: string
