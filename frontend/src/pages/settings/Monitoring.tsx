@@ -118,6 +118,29 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
   const [botSecretDraft, setBotSecretDraft] = useState(wecomBotSecret)
   const [botError, setBotError] = useState('')
   const [botStatus, setBotStatus] = useState<{connected: boolean; last_error: string} | null>(null)
+  // 长连接异步建立: 保存凭证后轮询真实状态, 直到 connected / 出错 / 超时
+  const pollBotStatus = useCallback(async (maxMs = 15000) => {
+    const deadline = Date.now() + maxMs
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 1200))
+      try {
+        const data = await api.getWecomBotStatus()
+        const s = data.wecom_bot_status
+        if (!s) continue
+        setBotStatus({ connected: !!s.connected, last_error: s.last_error ?? '' })
+        if (s.connected || s.last_error) return
+      } catch {
+        // 轮询失败继续重试, 不打断用户操作
+      }
+    }
+  }, [])
+  // 页面加载时拉取一次真实状态 (刷新后不再停留在"连接中"假象)
+  useEffect(() => {
+    api.getWecomBotStatus().then(data => {
+      const s = data.wecom_bot_status
+      if (s) setBotStatus({ connected: !!s.connected, last_error: s.last_error ?? '' })
+    }).catch(() => {})
+  }, [])
   // 飞书渠道配置区展开态 (推送通知卡片内)
   const [channelOpen, setChannelOpen] = useState(false)
   // 企业微信渠道配置区展开态
@@ -285,6 +308,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
         last_error: data.wecom_bot_status?.last_error ?? '',
       })
       qc.invalidateQueries({ queryKey: QK.preferences })
+      void pollBotStatus()
     },
     onError: (err: any) => setBotError(String(err?.message ?? '保存失败')),
   })
@@ -295,12 +319,13 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
   // 智能机器人长连接开关(不改动凭证): 开启→连接, 关闭→断开
   const toggleBotConnection = useMutation({
     mutationFn: (enabled: boolean) => api.toggleWecomBot(enabled),
-    onSuccess: (data) => {
+    onSuccess: (data, enabled) => {
       setBotStatus({
         connected: data.wecom_bot_status?.connected ?? false,
         last_error: data.wecom_bot_status?.last_error ?? '',
       })
       qc.invalidateQueries({ queryKey: QK.preferences })
+      if (enabled) void pollBotStatus()
     },
   })
 

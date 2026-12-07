@@ -53,6 +53,7 @@ OPERATORS: dict[str, tuple[int, tuple[str, ...]]] = {
     "ts_corr": (2, ("n",)),
     "ts_cov": (2, ("n",)),
     "ts_quantile": (1, ("n", "q")),
+    "ts_ewm": (1, ("n",)),
     "decay_linear": (1, ("n",)),
     "rank": (1, ()),
     "zscore": (1, ()),
@@ -70,6 +71,7 @@ OPERATORS: dict[str, tuple[int, tuple[str, ...]]] = {
 TS_OPERATORS = frozenset({
     "ts_mean", "ts_std", "ts_sum", "ts_max", "ts_min", "ts_delay", "ts_delta",
     "ts_rank", "ts_zscore", "ts_corr", "ts_cov", "ts_quantile", "decay_linear",
+    "ts_ewm",
 })
 CROSS_OPERATORS = frozenset({"rank", "zscore", "winsorize"})
 
@@ -361,7 +363,7 @@ def _check_call(node: dict, errors: list[DslError]) -> dict[str, float]:
 
 def _semantic_walk(node: dict, errors: list[DslError], constants_by_call: dict[int, dict]) -> None:
     if node["kind"] == "call":
-        constants_by_call[id(node)] = _check_call(node, errors)
+        constants_by_call[id(node)] = {"name": node["value"], **_check_call(node, errors)}
         for child in node["children"]:
             _semantic_walk(child, errors, constants_by_call)
         return
@@ -410,6 +412,9 @@ def _rolling_apply(inner: pl.Expr, op: str, n: int, extra: dict[str, float]) -> 
         return pl.when(std > 0).then((inner - mean) / std).otherwise(None)
     if op == "ts_quantile":
         return inner.rolling_quantile(extra.get("q", 0.5), window_size=n, min_samples=n)
+    if op == "ts_ewm":
+        # Wilder 平滑口径: alpha=1/n, adjust=False (等价 RMA / Wilder RSI 的分母)
+        return inner.ewm_mean(alpha=1.0 / n, adjust=False, min_samples=n)
     if op == "decay_linear":
         # 近端权重大: 权重 n, n-1, ..., 1, 总权 n(n+1)/2
         weighted = None
@@ -605,6 +610,9 @@ def compile_formula(text: str) -> CompiledFormula:
         n_value = node_constants.get("n")
         if n_value is not None and n_value == int(n_value) and int(n_value) > 0:
             warmup = max(warmup, int(n_value) + 1)
+        # ts_ewm 收敛慢 (Wilder 平滑), warmup 放宽到 5n
+        if node_constants.get("name") == "ts_ewm" and n_value is not None and int(n_value) > 0:
+            warmup = max(warmup, int(n_value) * 5)
 
     def _find_cross(node: dict) -> None:
         nonlocal cross_sectional
