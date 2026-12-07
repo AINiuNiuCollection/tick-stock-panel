@@ -437,6 +437,8 @@ def test_realtime_gate_blocks_on_snapshot_and_launches_repair(tmp_path, monkeypa
         data_integrity, "launch_integrity_repair",
         lambda state, day, reason: (launched.append((day, reason)) or ("job-x", True)),
     )
+    # 熔断隔离: 本用例验证"坏数据→创建修复任务"主链路, 熔断判定固定关闭
+    monkeypatch.setattr(data_integrity, "repair_circuit_breaker_open", lambda *_a, **_k: False)
     saved = {}
     monkeypatch.setattr(
         "app.services.preferences.save", lambda payload: saved.update(payload),
@@ -544,6 +546,8 @@ def test_boot_check_launches_repair_within_window(tmp_path, monkeypatch):
         data_integrity, "launch_integrity_repair",
         lambda state, day, reason: (launched.append(day) or ("job-x", True)),
     )
+    # 熔断隔离: 本用例验证"启动自检→创建修复任务"主链路
+    monkeypatch.setattr(data_integrity, "repair_circuit_breaker_open", lambda *_a, **_k: False)
 
     real_today = datetime.now(CN_TZ).date()
     probe = real_today - timedelta(days=1)
@@ -661,3 +665,187 @@ def test_quotes_flush_partition_keeps_quote_ts_for_integrity_scan(tmp_path, monk
 
     part_dir = tmp_path / "kline_daily" / f"date={FRIDAY.isoformat()}"
     assert _quote_ts_max_ms(part_dir) == snapshot_ms
+
+
+# ── 修复任务熔断 (2026-12-07: 修复空转不再无限重建) ──────────────────
+
+
+class _FakeJobStore:
+    def __init__(self, jobs):
+        self._jobs = jobs
+
+    def list_recent(self, limit=20):
+        return self._jobs[:limit]
+
+
+def _breaker_job(status="succeeded", repair_from="2026-12-04", finished_at=None):
+    return {
+        "id": "j0",
+        "status": status,
+        "result": {"integrity_repair_from": repair_from} if repair_from else {},
+        "finished_at": finished_at,
+    }
+
+
+def _utc_str(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_repair_circuit_breaker_open_within_cooldown(monkeypatch):
+    """同日修复冷却期内已成功过 → 熔断 (不再无限重建任务)。"""
+    from app.services import data_integrity
+
+    finished = _utc_str(datetime.now(timezone.utc) - timedelta(hours=1))
+    monkeypatch.setattr(
+        "app.services.pipeline_jobs.job_store",
+        _FakeJobStore([_breaker_job(finished_at=finished)]),
+    )
+    assert data_integrity.repair_circuit_breaker_open(date(2026, 12, 4)) is True
+
+
+def test_repair_circuit_breaker_closed_after_cooldown(monkeypatch):
+    from app.services import data_integrity
+
+    finished = _utc_str(
+        datetime.now(timezone.utc) - timedelta(hours=data_integrity.REPAIR_RETRY_COOLDOWN_HOURS + 1)
+    )
+    monkeypatch.setattr(
+        "app.services.pipeline_jobs.job_store",
+        _FakeJobStore([_breaker_job(finished_at=finished)]),
+    )
+    assert data_integrity.repair_circuit_breaker_open(date(2026, 12, 4)) is False
+
+
+def test_repair_circuit_breaker_ignores_failed_and_other_days(monkeypatch):
+    from app.services import data_integrity
+
+    now_str = _utc_str(datetime.now(timezone.utc))
+    monkeypatch.setattr(
+        "app.services.pipeline_jobs.job_store",
+        _FakeJobStore([
+            _breaker_job(status="failed", finished_at=now_str),          # 失败任务不熔断
+            _breaker_job(repair_from="2026-12-03", finished_at=now_str),  # 其它坏日不熔断
+            {"id": "j9", "status": "succeeded", "result": None, "finished_at": now_str},  # 普通任务
+        ]),
+    )
+    assert data_integrity.repair_circuit_breaker_open(date(2026, 12, 4)) is False
+
+
+def test_repair_circuit_breaker_open_when_finished_at_missing(monkeypatch):
+    """刚成功还没落 finished_at → 保守按熔断处理。"""
+    from app.services import data_integrity
+
+    monkeypatch.setattr(
+        "app.services.pipeline_jobs.job_store",
+        _FakeJobStore([_breaker_job(finished_at=None)]),
+    )
+    assert data_integrity.repair_circuit_breaker_open(date(2026, 12, 4)) is True
+
+
+def test_repair_circuit_breaker_soft_when_job_store_unavailable(monkeypatch):
+    """job_store 不可用时保守放行 (维持旧行为, 不阻断修复)。"""
+    from app.services import data_integrity
+
+    class _BrokenStore:
+        def list_recent(self, limit=20):
+            raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr("app.services.pipeline_jobs.job_store", _BrokenStore())
+    assert data_integrity.repair_circuit_breaker_open(date(2026, 12, 4)) is False
+
+
+def test_launch_integrity_repair_blocked_by_breaker(monkeypatch):
+    """熔断开启时 launch 直接返回 (None, False), 不创建任务。"""
+    from app.services import data_integrity
+
+    monkeypatch.setattr(
+        "app.services.pipeline_jobs.job_store",
+        _FakeJobStore([_breaker_job(finished_at=_utc_str(datetime.now(timezone.utc)))]),
+    )
+    job_id, is_new = data_integrity.launch_integrity_repair(
+        None, date(2026, 12, 4), "test",
+    )
+    assert job_id is None and is_new is False
+
+
+def test_boot_check_skips_launch_when_breaker_open(tmp_path, monkeypatch):
+    """boot 自检: 熔断开启时不重建任务 (复刻"已修复 4 次仍报缺失"场景)。"""
+    from app.services import data_integrity
+
+    launched = []
+    monkeypatch.setattr(
+        data_integrity, "launch_integrity_repair",
+        lambda state, day, reason: (launched.append(day) or ("job-x", True)),
+    )
+    monkeypatch.setattr(
+        "app.services.pipeline_jobs.job_store",
+        _FakeJobStore([_breaker_job(finished_at=_utc_str(datetime.now(timezone.utc)))]),
+    )
+
+    real_today = datetime.now(CN_TZ).date()
+    probe = real_today - timedelta(days=1)
+    while probe.weekday() >= 5:
+        probe -= timedelta(days=1)
+    data_dir = tmp_path / "boot2"
+    _write_daily_partition(data_dir, "kline_daily", probe, _ts_ms(probe, time(11, 58)))
+    _write_daily_partition(data_dir, "kline_daily", real_today, _ts_ms(real_today, time(10, 0)))
+
+    state = SimpleNamespace(
+        repo=SimpleNamespace(store=SimpleNamespace(data_dir=data_dir)),
+    )
+    data_integrity.boot_integrity_check(state)
+    assert launched == []
+
+
+def test_realtime_gate_reports_source_unreachable_when_breaker_open(tmp_path, monkeypatch):
+    """门禁: 熔断开启时 409 明示"数据源不可达", 不再自动创建修复任务。"""
+    from fastapi import HTTPException
+
+    from app.api import settings as settings_api
+    from app.services import data_integrity
+
+    real_today = datetime.now(CN_TZ).date()
+    snapshot_day = real_today - timedelta(days=1)
+    while snapshot_day.weekday() >= 5:
+        snapshot_day -= timedelta(days=1)
+    _write_daily_partition(
+        tmp_path, "kline_daily", snapshot_day,
+        _ts_ms(snapshot_day, time(11, 58)),
+    )
+    _write_daily_partition(
+        tmp_path, "kline_daily", real_today,
+        _ts_ms(real_today, time(10, 0)),
+    )
+
+    launched = []
+    monkeypatch.setattr(
+        data_integrity, "launch_integrity_repair",
+        lambda state, day, reason: (launched.append(day) or ("job-x", True)),
+    )
+    # 真实熔断判定 + 真实 job 记录: 同日修复 1 小时前刚"成功"过 (零行空转)
+    monkeypatch.setattr(
+        "app.services.pipeline_jobs.job_store",
+        _FakeJobStore([
+            _breaker_job(
+                repair_from=snapshot_day.isoformat(),
+                finished_at=_utc_str(datetime.now(timezone.utc) - timedelta(hours=1)),
+            ),
+        ]),
+    )
+    saved = {}
+    monkeypatch.setattr(
+        "app.services.preferences.save", lambda payload: saved.update(payload),
+    )
+
+    qs = _QuoteServiceStub()
+    request = _gate_state(tmp_path, qs, repo=None)
+    req = settings_api.RealtimeQuotesPrefs(realtime_quotes_enabled=True)
+
+    with pytest.raises(HTTPException) as exc_info:
+        settings_api.update_realtime_quotes(req, request)
+
+    assert exc_info.value.status_code == 409
+    assert "数据源不可达" in exc_info.value.detail
+    assert "手动执行数据修正" in exc_info.value.detail
+    assert launched == []          # 不再重建修复任务
+    assert saved == {}             # 实时行情未被开启

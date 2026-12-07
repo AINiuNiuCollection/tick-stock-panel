@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 import polars as pl
 
 from app.indicators.pipeline import compute_enriched
-from app.services import kline_sync, preferences
+from app.services import eastmoney_kline, kline_sync, preferences
 from app.tickflow.capabilities import Cap, CapabilitySet
 from app.tickflow.client import get_client
 from app.tickflow.rate_limits import chunked, min_batch, resolve_limit, sleep_between_batches
@@ -231,12 +231,8 @@ def sync_and_persist_index_daily(
     chunks = chunked(symbols, batch_size)
     for i, chunk in enumerate(chunks):
         sleep_between_batches(i, limit.rpm)
-        raw = kline_sync.sync_daily_batch(
-            chunk,
-            count=count,
-            batch_size=None,
-            start_time=start_time,
-            end_time=end_time,
+        raw = _fetch_chunk_with_fallback(
+            chunk, start_time, end_time, asset="index", count=count,
         )
         if raw.is_empty():
             continue
@@ -252,6 +248,39 @@ def sync_and_persist_index_daily(
         gc.collect()
     repo.refresh_index_views()
     return total_rows
+
+
+def _fetch_chunk_with_fallback(
+    chunk: list[str],
+    start_time: datetime,
+    end_time: datetime,
+    *,
+    asset: str,
+    count: int | None = None,
+) -> pl.DataFrame:
+    """TickFlow 日K batch 拉取, 空结果时降级东财 push2his 兜底。
+
+    背景 (2026-12-07): TickFlow 在企业网络被 MWG 针对性拦截 (恒 302),
+    sync_daily_batch 全 chunk 失败返回空 df → 修复任务零行"成功" →
+    完整性门禁无限重建。东财经显式代理可用, 作为兜底源。
+    """
+    raw = kline_sync.sync_daily_batch(
+        chunk,
+        count=count,
+        batch_size=None,
+        start_time=start_time,
+        end_time=end_time,
+    )
+    if not raw.is_empty():
+        return raw
+    fb = eastmoney_kline.fetch_daily_batch(chunk, start_time, end_time)
+    if fb.is_empty():
+        return fb
+    logger.warning(
+        "%s daily: tickflow 空结果, 东财兜底 %d 行 (%d 只)",
+        asset, fb.height, len(chunk),
+    )
+    return fb
 
 
 def _load_etf_factors(repo: KlineRepository) -> pl.DataFrame:
@@ -324,12 +353,8 @@ def sync_and_persist_etf_daily(
     factors = _load_etf_factors(repo)
     for i, chunk in enumerate(chunks):
         sleep_between_batches(i, limit.rpm)
-        raw = kline_sync.sync_daily_batch(
-            chunk,
-            count=count,
-            batch_size=None,
-            start_time=start_time,
-            end_time=end_time,
+        raw = _fetch_chunk_with_fallback(
+            chunk, start_time, end_time, asset="etf", count=count,
         )
         if raw.is_empty():
             continue

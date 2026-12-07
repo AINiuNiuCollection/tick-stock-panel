@@ -33,14 +33,30 @@ class FuyaoError(Exception):
 class FuyaoClient:
     """扶摇 REST 客户端 (线程安全: httpx.Client 可并发复用)。"""
 
-    def __init__(self, api_key: str, base_url: str = BASE_URL, timeout: float = 20.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = BASE_URL,
+        timeout: float = 20.0,
+        proxy: str | None = None,
+        verify: bool = False,
+    ) -> None:
+        """proxy: 形如 http://host:port 的显式代理, None 时回退 httpx 默认 trust_env 行为。
+
+        verify 默认 False: 企业代理对 TLS 做自签名证书 MITM, 对齐工程内
+        eastmoney_fallback / market.fetcher 的既有处理模式。
+        """
         if not api_key:
             raise FuyaoError("未配置 FUYAO_API_KEY")
         self.last_server_ts = 0  # 最近一页响应里的服务端时间戳(ms), 供行情归属
+        self._proxy = proxy
+        self._verify = verify
         self._http = httpx.Client(
             base_url=base_url,
             headers={"X-api-key": api_key},
             timeout=timeout,
+            proxy=proxy,
+            verify=verify,
         )
 
     def close(self) -> None:
@@ -288,7 +304,10 @@ class FuyaoClient:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".part")
         try:
-            with httpx.stream("GET", url, timeout=120.0, follow_redirects=True) as resp:
+            with httpx.stream(
+                "GET", url, timeout=120.0, follow_redirects=True,
+                proxy=self._proxy, verify=self._verify,
+            ) as resp:
                 if resp.status_code != 200:
                     raise FuyaoError(f"dump {dump_kind} 下载失败 HTTP {resp.status_code}")
                 with open(tmp, "wb") as fh:

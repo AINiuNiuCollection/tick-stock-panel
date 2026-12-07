@@ -612,10 +612,15 @@ def run_now(
                     d.name[5:] for d in etf_dir.glob("date=*")
                     if d.is_dir() and d.name.startswith("date=")
                 ) if etf_dir.exists() else []
-                etf_start = _date.fromisoformat(etf_dates[-1]) if etf_dates else today - _td(days=365)
-                # 同指数: 完整性修复时把 ETF 起点提前到最早坏日
-                if etf_stale_day is not None and etf_start > etf_stale_day:
-                    etf_start = etf_stale_day
+                # 同指数分支: 数据修正模式用传入起点; 否则用本地 ETF 最新日期补到
+                # 今天; 完整性修复时起点再提前到最早坏日 (修复任务带着
+                # override_start_date 进来时, 旧版忽略它会导致坏日永远补不上)
+                if override_start_date:
+                    etf_start = override_start_date
+                else:
+                    etf_start = _date.fromisoformat(etf_dates[-1]) if etf_dates else today - _td(days=365)
+                    if etf_stale_day is not None and etf_start > etf_stale_day:
+                        etf_start = etf_stale_day
 
                 def _etf_chunk(cur: int, tot: int) -> None:
                     emit("sync_index", 88, f"ETF 日K批次 {cur}/{tot}",

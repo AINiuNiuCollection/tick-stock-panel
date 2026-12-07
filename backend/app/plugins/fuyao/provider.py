@@ -30,6 +30,7 @@ import calendar
 import contextlib
 import logging
 import math
+import os
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -52,6 +53,42 @@ _DATASETS = ("realtime", "daily", "adj_factor", "financial")
 
 API_KEY_ENV = "FUYAO_API_KEY"
 SECRETS_FIELD = "fuyao_api_key"  # UI 配置的 Key 存 secrets.json, 优先级高于 .env
+PROXY_ENV = "FUYAO_PROXY"  # 出网代理, 对齐 BAOSTOCK_PROXY 模式
+
+
+def resolve_proxy() -> str | None:
+    """解析扶摇出网代理 (2026-12-07 根因修复, 对齐 BAOSTOCK_PROXY 三级优先)。
+
+    优先级:
+      1. FUYAO_PROXY=host:port — 显式指定, 最优先
+      2. FUYAO_PROXY=off/0/false — 显式禁用 (回退 httpx 默认 trust_env 行为, 排障用)
+      3. 未设置时自动从系统代理推导 (getproxies; 注意 dev.ps1 的 NO_PROXY='*'
+         会使此处拿不到华为代理 → 企业网络必须显式配置 FUYAO_PROXY)
+
+    背景: dev.ps1 为 TickFlow 设置 NO_PROXY='*' → httpx 直连 fuyao.aicubes.cn
+    被企业 MWG 透明拦截 (HTTP 302 认证页, 实时行情持续失败)。走华为代理实测 200。
+    返回 None 表示不注入代理。
+    """
+    raw = os.environ.get(PROXY_ENV, "").strip()
+    if raw.lower() in ("off", "0", "false", "none"):
+        return None
+    if not raw:
+        try:
+            import urllib.request
+
+            raw = (
+                urllib.request.getproxies().get("https")
+                or urllib.request.getproxies().get("http")
+                or ""
+            ).strip()
+        except Exception:
+            raw = ""
+        if not raw:
+            return None
+        logger.info("%s not set; using system proxy for fuyao", PROXY_ENV)
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    return raw
 
 # 扶摇 *ms 时间字段为北京时间零点(= UTC 前一日 16:00), +8h 后按 UTC 解析即得交易日
 _SH_MS = 28_800_000
@@ -96,7 +133,9 @@ def probe_api_key(api_key: str) -> tuple[bool, str]:
     """用候选 Key 实探一次快照接口(先探后存, 对齐 /tickflow-key 语义)。不落盘。"""
     client = None
     try:
-        client = fuyao_client.FuyaoClient(api_key=api_key, timeout=10.0)
+        client = fuyao_client.FuyaoClient(
+            api_key=api_key, timeout=10.0, proxy=resolve_proxy()
+        )
         client.snapshot_page(limit=1)
         return True, "ok"
     except FuyaoError as e:
@@ -324,7 +363,9 @@ class FuyaoProvider:
 
     def _get_client(self) -> FuyaoClient:
         if self._client is None:
-            self._client = fuyao_client.FuyaoClient(api_key=get_api_key())
+            self._client = fuyao_client.FuyaoClient(
+                api_key=get_api_key(), proxy=resolve_proxy()
+            )
         return self._client
 
     # ---- dump 缓存 ----

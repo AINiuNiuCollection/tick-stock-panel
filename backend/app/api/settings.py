@@ -1002,6 +1002,17 @@ def update_realtime_quotes(req: RealtimeQuotesPrefs, request: Request) -> dict:
                 issues = []
             earliest = data_integrity.earliest_issue_day(issues)
             if issues and data_integrity.within_auto_repair_window(earliest):
+                if data_integrity.repair_circuit_breaker_open(earliest):
+                    # 修复任务熔断: 同日修复近期已"成功"过但坏分区仍在 →
+                    # 修复管道空转 (数据源不可达), 明示原因而非无限重建任务
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"检测到{data_integrity.describe_issues(issues)}，"
+                            "自动修复已尝试但未能补齐（数据源不可达），"
+                            "请检查网络/数据源后重试，或在「数据」页手动执行数据修正"
+                        ),
+                    )
                 job_id, is_new = data_integrity.launch_integrity_repair(
                     request.app.state, earliest, "realtime_gate",
                 )

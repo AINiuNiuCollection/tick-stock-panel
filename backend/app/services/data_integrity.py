@@ -20,7 +20,7 @@ import contextlib
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
 from pathlib import Path
 
@@ -38,6 +38,10 @@ SCAN_WINDOW_DAYS = 7
 
 # 自动修复窗口: 最早坏日距今超过 N 个自然日 → 只报告不自动修 (更大缺口由用户手动 repair)
 AUTO_REPAIR_MAX_LAG_DAYS = 5
+
+# 修复任务熔断冷却期: 同日起点的修复任务在 N 小时内已"成功"过但坏分区仍在
+# → 说明修复管道空转 (数据源不可达等), 不再无限重建任务, 改为明示原因。
+REPAIR_RETRY_COOLDOWN_HOURS = 12.0
 
 # 参与检测的日K族表 (实时 flush 会写这三族的 daily/enriched)
 _DAILY_TABLES = ("kline_daily", "kline_etf_daily", "kline_index_daily")
@@ -305,11 +309,56 @@ def describe_issues(issues: list[IntegrityIssue]) -> str:
     return f"{day_text} 的数据为{reason}"
 
 
+def repair_circuit_breaker_open(
+    start_date: date,
+    *,
+    hours: float = REPAIR_RETRY_COOLDOWN_HOURS,
+) -> bool:
+    """修复任务熔断判定: 同日起点的修复任务冷却期内已"成功"过 → True。
+
+    修复"成功"但坏分区仍在 (修复管道零行空转, 典型如数据源被企业网络拦截)
+    时, 门禁/boot 每次扫描都会重建任务 → 无限循环刷屏。熔断后调用方改为
+    明示"自动修复已尝试但未能补齐", 不再自动重建。job_store 不可用时
+    保守放行 (返回 False, 维持旧行为)。
+    """
+    try:
+        from app.services.pipeline_jobs import job_store
+
+        jobs = job_store.list_recent(limit=50)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("repair circuit breaker check skipped (soft): %s", e)
+        return False
+
+    now = datetime.now(timezone.utc)
+    for j in jobs:
+        result = j.get("result")
+        if not isinstance(result, dict):
+            continue
+        if result.get("integrity_repair_from") != start_date.isoformat():
+            continue
+        if j.get("status") != "succeeded":
+            continue
+        finished = j.get("finished_at")
+        if not finished:
+            # 刚成功还没落 finished_at — 保守按熔断处理
+            return True
+        try:
+            # finished_at 为 UTC "YYYY-MM-DDTHH:MM:SSZ" (pipeline_jobs 落盘口径)
+            end = datetime.strptime(finished, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc,
+            )
+        except ValueError:
+            return True
+        if (now - end).total_seconds() <= hours * 3600:
+            return True
+    return False
+
+
 def launch_integrity_repair(app_state, start_date: date, reason: str) -> tuple[str | None, bool]:
     """自动创建数据修复任务 (复用 repair_daily 管道 + JobStore 任务体系)。
 
     返回 (job_id, is_new):
-    - (None, False)  : 无法修复 (无 batch 能力 / 无 repo)
+    - (None, False)  : 无法修复 (无 batch 能力 / 无 repo / 熔断)
     - (id, False)    : 已有 pending/running 任务复用 (singleflight)
     - (id, True)     : 新建并启动
     任务体与 /api/kline/repair_daily 完全一致: run slot + 实时 paused 互斥 +
@@ -318,6 +367,14 @@ def launch_integrity_repair(app_state, start_date: date, reason: str) -> tuple[s
     调度自适应: 调用方在事件循环内 (API 端点) → executor 后台执行;
     无事件循环 (boot Timer 线程) → 独立 daemon 线程执行。
     """
+    if repair_circuit_breaker_open(start_date):
+        logger.warning(
+            "integrity: %s 的修复任务近 %.0f 小时内已成功过但坏分区仍在 "
+            "(修复管道疑似空转/数据源不可达), 熔断不再自动重建",
+            start_date, REPAIR_RETRY_COOLDOWN_HOURS,
+        )
+        return None, False
+
     import asyncio
     import threading
 
@@ -421,6 +478,12 @@ def boot_integrity_check(app_state) -> None:
         logger.warning(
             "integrity: 最早坏日 %s 超出自动修复窗口(%d 天), 请在数据页手动执行数据修正",
             earliest, AUTO_REPAIR_MAX_LAG_DAYS,
+        )
+        return
+    if repair_circuit_breaker_open(earliest):
+        logger.warning(
+            "integrity: %s 的修复任务近期已成功过但坏分区仍在, 熔断不再自动重建 "
+            "(请检查数据源可达性, 或在数据页手动执行数据修正)", earliest,
         )
         return
     with contextlib.suppress(Exception):
