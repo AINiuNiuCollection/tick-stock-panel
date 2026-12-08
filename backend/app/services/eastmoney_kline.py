@@ -1,10 +1,14 @@
-"""东方财富日K兜底取数 — push2his (指数/ETF 专用)。
+"""东方财富日K兜底取数 — push2his (指数/ETF + 股票 custom 源兜底)。
 
 背景 (2026-12-07): TickFlow free-api 在企业网络被 MWG 针对性拦截
 (直连/代理均恒 302 认证页), 指数/ETF 日K全 chunk 失败 → 修复任务
 零行"成功" → 完整性门禁无限重建任务。东财 push2his 经华为代理实测
 可用 (偶发 407/SSL 超时为间歇性, 由重试覆盖), 作为 tickflow 返回
 空时的兜底数据源。
+
+2026-12-08: 股票日K custom provider (扶摇等) 整体不可用 (流式异常或
+0 行) 时, 经 kline_sync._daily_eastmoney_fallback 同样走本模块
+逐标的兜底 (#265)。
 
 口径契约 (CONTRIBUTING §3.1, 对齐 kline_sync.adjust=none):
   - fqt=0 不复权 — 项目内前复权一律由 indicators.pipeline 用本地因子计算;
@@ -23,6 +27,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import httpx
@@ -42,8 +47,11 @@ _RETRY_BASE_DELAY = 1.0
 _REQUEST_TIMEOUT = 10.0
 # 逐标的请求节流 (公开接口, 避免高频封禁)。2026-12-07 实测: 企业代理
 # (proxy.huawei.com) 在 0.15s 快连发约 100 请求后批量断连 (Server
-# disconnected), 退避须与节流一起放宽才能跨过限流窗口。
-_SYMBOL_INTERVAL_S = 0.5
+# disconnected); MWG 按 ClientID 对 push2his 分类限流, >1000 请求的
+# 补数任务 (ETF 全量 ~1800 只 / 股票全市场 ~5900 只) 按 1s 节流可持续
+# 拉取 (3h ETF 补齐收敛于该口径); 限流窗口内任何节流都拒服务, 由
+# 重试退避 + 下轮修复覆盖。
+_SYMBOL_INTERVAL_S = 1.0
 
 # symbol 后缀 → 东财 secid 市场前缀 (北交所东财归入沪市 secid=1,
 # 与 custom/czsc/eastmoney_fallback._MARKET_PREFIX 同口径)
@@ -214,8 +222,15 @@ def fetch_daily_batch(
     symbols: list[str],
     start_time: datetime | None = None,
     end_time: datetime | None = None,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> pl.DataFrame:
-    """多标的日K兜底取数 → 合并 canonical df。单标的失败不连坐, 全失败返回空 df。"""
+    """多标的日K兜底取数 → 合并 canonical df。单标的失败不连坐, 全失败返回空 df。
+
+    on_progress(done, total): 每完成一只标的回调 (成功/失败/无法映射均计)。
+    任务取消 (JobCancelledError 等 BaseException) 沿回调穿透, 不被单标的
+    异常隔离吞掉 —— 全市场兜底 (~5900 只 × 1s 节流 ≈ 100 分钟) 必须可协作式终止。
+    """
     if not symbols:
         return pl.DataFrame()
     end_dt = end_time or datetime.now()
@@ -229,6 +244,8 @@ def fetch_daily_batch(
         for i, symbol in enumerate(symbols):
             if symbol_to_secid(symbol) is None:
                 logger.warning("eastmoney: 跳过无法映射 secid 的 symbol: %s", symbol)
+                if on_progress is not None:
+                    on_progress(i + 1, len(symbols))
                 continue
             if i:
                 time.sleep(_SYMBOL_INTERVAL_S)
@@ -236,9 +253,13 @@ def fetch_daily_batch(
                 df = fetch_daily_kline(symbol, start_dt, end_dt, client=client)
             except Exception as e:  # noqa: BLE001
                 logger.warning("eastmoney: %s 日K兜底失败: %s", symbol, e)
+                if on_progress is not None:
+                    on_progress(i + 1, len(symbols))
                 continue
             if not df.is_empty():
                 rows.append(df)
+            if on_progress is not None:
+                on_progress(i + 1, len(symbols))
 
     if not rows:
         return pl.DataFrame()

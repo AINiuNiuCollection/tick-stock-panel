@@ -336,6 +336,67 @@ def test_etf_daily_no_fallback_when_tickflow_returns_data(
     assert fallback_calls == []  # 主源有数据 → 兜底不触发
 
 
+def test_etf_daily_reports_progress_for_empty_chunks(tmp_path, monkeypatch):
+    """空 chunk 也必须回调 on_chunk_done: tickflow 恒 302 时空烧 ~8min/chunk,
+    不上报进度会被修复任务的停滞熔断 (1200s) 误杀 (2026-12-08 教训)。"""
+    monkeypatch.setattr(
+        index_sync.preferences, "get_index_daily_batch_size", lambda: 1,
+    )
+    monkeypatch.setattr(
+        index_sync.kline_sync, "sync_daily_batch",
+        lambda *a, **k: pl.DataFrame(),
+    )
+    monkeypatch.setattr(
+        index_sync.eastmoney_kline, "fetch_daily_batch",
+        lambda *a, **k: pl.DataFrame(),
+    )
+
+    repo = _FakeRepo(tmp_path)
+    progress: list[tuple[int, int]] = []
+    rows = index_sync.sync_and_persist_etf_daily(
+        repo, _capset(),  # type: ignore[arg-type]
+        symbols_override=["510300.SH", "510500.SH"],
+        start_date=datetime(2026, 12, 1),
+        end_date=datetime(2026, 12, 4),
+        on_chunk_done=lambda cur, tot: progress.append((cur, tot)),
+    )
+    assert rows == 0
+    assert progress == [(1, 2), (2, 2)]  # 空 chunk 也上报, 不允许进度空洞
+
+
+def test_index_daily_reports_progress_for_empty_chunks(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        index_sync.preferences, "get_index_daily_batch_size", lambda: 1,
+    )
+    monkeypatch.setattr(
+        index_sync.kline_sync, "sync_daily_batch",
+        lambda *a, **k: pl.DataFrame(),
+    )
+    monkeypatch.setattr(
+        index_sync.eastmoney_kline, "fetch_daily_batch",
+        lambda *a, **k: pl.DataFrame(),
+    )
+
+    class _IndexRepo(_FakeRepo):
+        def append_index_daily(self, df):
+            return None
+
+        def append_index_enriched(self, df):
+            return None
+
+    repo = _IndexRepo(tmp_path)
+    progress: list[tuple[int, int]] = []
+    rows = index_sync.sync_and_persist_index_daily(
+        repo, _capset(),  # type: ignore[arg-type]
+        symbols_override=["000001.SH", "000300.SH"],
+        start_date=datetime(2026, 12, 1),
+        end_date=datetime(2026, 12, 4),
+        on_chunk_done=lambda cur, tot: progress.append((cur, tot)),
+    )
+    assert rows == 0
+    assert progress == [(1, 2), (2, 2)]
+
+
 def test_index_daily_falls_back_to_eastmoney_when_tickflow_empty(
     tmp_path, monkeypatch,
 ):

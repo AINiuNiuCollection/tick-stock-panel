@@ -304,23 +304,46 @@ def sync_and_persist_daily_batch(
                             on_chunk_done(min(done, total_hint), total_hint)
                         yield df
 
-                return _finalize(_persist_daily_chunks(
-                    _tracking_chunks(iter_daily(
-                        symbols,
-                        start_time=start_time,
-                        end_time=end_time,
-                        on_chunk_done=_progress,
-                    )),
-                    repo,
-                ))
-            df = provider.get_daily(
-                symbols,
-                start_time=start_time,
-                end_time=end_time,
-                on_chunk_done=on_chunk_done,
-            )
+                written = 0
+                try:
+                    written = _persist_daily_chunks(
+                        _tracking_chunks(iter_daily(
+                            symbols,
+                            start_time=start_time,
+                            end_time=end_time,
+                            on_chunk_done=_progress,
+                        )),
+                        repo,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    # 流式迭代失败: staging 已被 _persist_daily_chunks 的 finally 清理
+                    # (0 行入库), seen 里的已收符号未落库须回滚, 整轮降级东财兜底。
+                    # JobCancelledError 是 BaseException, 不在此拦截, 照常上抛。
+                    logger.warning(
+                        "custom 源 %s 流式日K迭代失败 (已入库 0 行), 降级东财兜底: %s",
+                        provider_name, e)
+                    seen.clear()
+                if written > 0:
+                    return _finalize(written)
+                return _finalize(_daily_eastmoney_fallback(
+                    symbols, start_time, end_time, repo, seen, provider_name,
+                    on_chunk_done=on_chunk_done))
+            try:
+                df = provider.get_daily(
+                    symbols,
+                    start_time=start_time,
+                    end_time=end_time,
+                    on_chunk_done=on_chunk_done,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    "custom 源 %s get_daily 失败 (已入库 0 行), 降级东财兜底: %s",
+                    provider_name, e)
+                df = pl.DataFrame()
             if df.is_empty():
-                return _finalize(0)
+                return _finalize(_daily_eastmoney_fallback(
+                    symbols, start_time, end_time, repo, seen, provider_name,
+                    on_chunk_done=on_chunk_done))
             if "symbol" in df.columns:
                 seen.update(df["symbol"].cast(pl.Utf8).unique().to_list())
             repo.append_daily(df)
@@ -411,6 +434,77 @@ def _sweep_stale_daily_staging(staging_base, max_age_s: int = 24 * 60 * 60) -> N
                 shutil.rmtree(run_dir)
         except OSError:
             logger.warning("failed to clean stale daily staging: %s", run_dir)
+
+
+# 东财兜底探针标的: 从未长期停牌的大盘股 (平安银行/贵州茅台)。探针窗口内
+# 0 行 → 判定该窗口无交易日数据 (周末/节假日修复), 跳过全市场逐标的兜底,
+# 避免整轮空转 (~5900 只 × 1s 节流 ≈ 100 分钟的无效请求)。
+_EASTMONEY_PROBE_SYMBOLS = ("000001.SZ", "600519.SH")
+
+
+def _daily_eastmoney_fallback(
+    symbols: list[str],
+    start_time: datetime,
+    end_time: datetime,
+    repo: KlineRepository,
+    seen: set[str],
+    provider_name: str,
+    on_chunk_done: Callable[[int, int], None] | None = None,
+) -> int:
+    """custom 日K源整体不可用 (流式异常 / 0 行) 时的东财逐标的兜底。返回写入行数。
+
+    - 探针先行 (fetch_daily_kline 不吞异常, 与 fetch_daily_batch 的整体吞异常
+      区分): 探针失败 → 东财也不可用, 放弃兜底返回 0; 探针 0 行 → 窗口无
+      交易日数据, 跳过全市场兜底返回 0。两种情况均由 _finalize 经 zero_row_out
+      fail-loud 上报全部标的。
+    - 探针有数据 → fetch_daily_batch 全量逐标的拉取 (节流/重试由其自管),
+      append_daily 幂等落库 + 刷新 kline_daily 视图。
+    - fuyao 整体故障可表现为静默零行而非异常 (provider._historical_bars
+      "中途失败软返回已得行"), 兜底须同时覆盖异常与零行两条路径 (#265)。
+    - 任务取消 (JobCancelledError) 沿 on_chunk_done → fetch_daily_batch 的
+      on_progress 穿透, 本函数不拦截 —— 取消的兜底不落库, 下轮重拉。
+    """
+    from app.services import eastmoney_kline  # 惰性 import: 该模块依赖本模块
+
+    probe_sym = next((s for s in _EASTMONEY_PROBE_SYMBOLS if s in symbols), None)
+    if probe_sym is None:
+        probe_sym = symbols[0] if symbols else None
+    if probe_sym is None:
+        return 0
+    try:
+        probe_df = eastmoney_kline.fetch_daily_kline(probe_sym, start_time, end_time)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "custom 日K源 %s 不可用, 东财兜底探针 %s 亦失败, 放弃兜底 (%d 只): %s",
+            provider_name, probe_sym, len(symbols), e)
+        return 0
+    if probe_df.is_empty():
+        logger.warning(
+            "custom 日K源 %s 不可用且东财探针 %s 窗口内 0 行 — 判定窗口无交易日数据, "
+            "跳过全市场兜底 (%d 只)", provider_name, probe_sym, len(symbols))
+        return 0
+
+    logger.warning(
+        "custom 日K源 %s 不可用, 降级东财逐标的兜底: %d 只, 窗口 [%s ~ %s]",
+        provider_name, len(symbols),
+        start_time.strftime("%Y-%m-%d"), end_time.strftime("%Y-%m-%d"))
+    df = eastmoney_kline.fetch_daily_batch(
+        symbols, start_time, end_time, on_progress=on_chunk_done)
+    if df.is_empty():
+        logger.warning("东财逐标的兜底未取到任何数据 (%d 只), 本轮 0 行", len(symbols))
+        return 0
+    if "symbol" in df.columns:
+        seen.update(df["symbol"].cast(pl.Utf8).unique().to_list())
+    repo.append_daily(df)
+    try:
+        d = repo.store.data_dir.as_posix()
+        repo.db.execute(
+            f"""CREATE OR REPLACE VIEW kline_daily AS
+                SELECT * FROM read_parquet('{d}/kline_daily/**/*.parquet', union_by_name=true)"""
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("refresh view failed: %s", e)
+    return df.height
 
 
 def sync_daily_by_quotes(repo: KlineRepository) -> int:

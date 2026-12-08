@@ -234,6 +234,10 @@ def sync_and_persist_index_daily(
         raw = _fetch_chunk_with_fallback(
             chunk, start_time, end_time, asset="index", count=count,
         )
+        # 进度回调先于空结果判断: tickflow 恒 302 时空 chunk 也要上报,
+        # 否则 ~8min/chunk 的重试空烧期间进度停滞, 修复任务被停滞熔断误杀
+        if on_chunk_done:
+            on_chunk_done(i + 1, len(chunks))
         if raw.is_empty():
             continue
 
@@ -242,8 +246,6 @@ def sync_and_persist_index_daily(
         repo.append_index_enriched(enriched)
         total_rows += raw.height
         logger.info("index/etf daily synced: %d/%d chunks, +%d rows", i + 1, len(chunks), raw.height)
-        if on_chunk_done:
-            on_chunk_done(i + 1, len(chunks))
         del raw, enriched
         gc.collect()
     repo.refresh_index_views()
@@ -356,6 +358,9 @@ def sync_and_persist_etf_daily(
         raw = _fetch_chunk_with_fallback(
             chunk, start_time, end_time, asset="etf", count=count,
         )
+        # 同 index 路径: 空 chunk 也上报进度, 防停滞熔断误杀 (2026-12-08 教训)
+        if on_chunk_done:
+            on_chunk_done(i + 1, len(chunks))
         if raw.is_empty():
             continue
 
@@ -366,8 +371,6 @@ def sync_and_persist_etf_daily(
         repo.append_etf_enriched(enriched)
         total_rows += raw.height
         logger.info("etf daily synced: %d/%d chunks, +%d rows", i + 1, len(chunks), raw.height)
-        if on_chunk_done:
-            on_chunk_done(i + 1, len(chunks))
         del raw, enriched
         gc.collect()
     repo.refresh_index_views()
