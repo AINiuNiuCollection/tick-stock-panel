@@ -57,7 +57,9 @@ class KnowledgeStore:
     """知识库 JSON 存储 (原子写 + 实例锁, 首次自动种子)。"""
 
     # 种子数据版本 — 升级后已有 knowledge.json 会自动重建
-    _SEED_VERSION = 9
+    # v10: 知识库 ASCII 图形重制为 SVG (六阶图/爬楼图/决策链路4图/十三篇总览/决策闭环)
+    # v11: 全量 74 个生成 SVG 修复（文本越界/交叠 + 金叉死叉方向/K线形态几何/宏观曲线语义）
+    _SEED_VERSION = 11
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

@@ -1,0 +1,206 @@
+"""scripts/check_kb_diagrams.py 知识库图形质量检查器的单元测试。
+
+其中 test_real_kb_diagrams_all_clean 是知识库图形质量的回归守卫:
+任何往 knowledge_books/*.md 新增/修改图形 (ASCII 对齐缺陷、SVG 越界/重叠/
+不良构) 的改动都必须先通过该检查器, 防止"东倒西歪/重叠"图形再次混入。
+"""
+from pathlib import Path
+
+from app.services import knowledge_store as _ks
+from app.services import knowledge_svgs as _ksv
+from scripts.check_kb_diagrams import (
+    check_ascii_block,
+    check_svg_blocks,
+    cols_of,
+    disp_width,
+    extract_blocks,
+)
+
+BOOKS_DIR = Path(__file__).resolve().parent.parent / "app" / "services" / "knowledge_books"
+
+
+# ---------------- 宽度模型 ----------------
+
+def test_disp_width_cjk_vs_latin():
+    assert disp_width("ab") == 2
+    assert disp_width("始计") == 4
+    assert disp_width("a始") == 3
+
+
+def test_cols_of_reports_display_columns():
+    assert cols_of("│ 始计 │", {"│"}) == [1, 8]
+
+
+# ---------------- ASCII 块检查 ----------------
+
+def test_plain_text_block_passes():
+    assert check_ascii_block(["1条原文金句 → 用自己的话复述"], 0) == []
+
+
+def test_indented_tree_block_is_skipped():
+    """缩进树 (├──/└──) 每行独立渲染, 不做框线对齐检查。"""
+    tree = [
+        "第一步·庙算（始计篇）",
+        "├── 五事评估",
+        "│   ├── 道（逻辑）：买入逻辑是什么？",
+        "│   └── 法（纪律）：我的纪律能否执行？",
+        "└── 决策：做不做？",
+    ]
+    assert check_ascii_block(tree, 0) == []
+
+
+def test_tree_rule_does_not_swallow_box_diagrams():
+    """方框底边 (└─────┘) 的 └── 后是连续 ─, 不得被当成缩进树跳过。"""
+    bad_box = [
+        "┌──────────────┐",
+        "│ 五事七计庙算 │",  # 对齐: │@1,16
+        "│ ① 始计篇    │",  # 错位: 内容窄 1 列, │@1,15
+        "└──────────────┘",
+    ]
+    issues = check_ascii_block(bad_box, 0)
+    assert any("边框列错位" in m for m in issues)
+
+
+def test_border_width_mismatch_reported():
+    bad = [
+        "┌──────────┐",
+        "└──────────┘",
+        "┌──────────────┐",
+        "└──────────────┘",
+    ]
+    issues = check_ascii_block(bad, 0)
+    assert any("边框行显示宽度不一致" in m for m in issues)
+
+
+def test_connector_misalignment_reported():
+    bad = [
+        "┌──────┐",
+        "│ abc  │",
+        "└──────┘",
+        "│      ▼",  # ▼@列8, 上一行 └──────┘ 无任何连接点 (│/┬/┴/▼/↓)
+    ]
+    issues = check_ascii_block(bad, 0)
+    assert any("不对齐" in m for m in issues)
+
+
+def test_well_aligned_box_passes():
+    good = [
+        "┌────────────┐",
+        "│ 五事七计庙算 │",
+        "└──────┬─────┘",
+        "       ▼",
+    ]
+    assert check_ascii_block(good, 0) == []
+
+
+# ---------------- SVG 块检查 ----------------
+
+def _svg(body: str, viewBox: str = "0 0 200 100") -> str:
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewBox}">{body}</svg>'
+
+
+def test_good_svg_passes():
+    svg = _svg('<text x="100" y="50" font-size="10" text-anchor="middle">始计篇</text>')
+    assert check_svg_blocks(svg) == []
+
+
+def test_svg_missing_view_box_reported():
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"><text x="1" y="1">a</text></svg>'
+    issues = check_svg_blocks(svg)
+    assert any("缺少 viewBox" in m for m in issues)
+
+
+def test_svg_invalid_view_box_reported():
+    svg = _svg('<text x="1" y="1">a</text>', viewBox="0 0 0 100")
+    issues = check_svg_blocks(svg)
+    assert any("viewBox 非法" in m for m in issues)
+
+
+def test_svg_malformed_xml_reported():
+    svg = "<svg><text>abc</svg>"
+    issues = check_svg_blocks(svg)
+    assert any("XML 不良构" in m for m in issues)
+
+
+def test_svg_text_overflow_reported():
+    svg = _svg('<text x="190" y="50" font-size="10">很长的文本会越界</text>')
+    issues = check_svg_blocks(svg)
+    assert any("文本越界" in m for m in issues)
+
+
+def test_svg_text_overlap_reported():
+    body = (
+        '<text x="50" y="50" font-size="10">始计篇</text>'
+        '<text x="58" y="52" font-size="10">作战篇</text>'
+    )
+    issues = check_svg_blocks(_svg(body))
+    assert any("文本重叠" in m for m in issues)
+
+
+def test_svg_all_empty_text_reported():
+    svg = _svg('<text x="1" y="1" font-size="10"> </text>')
+    issues = check_svg_blocks(svg)
+    assert any("所有 <text> 为空" in m for m in issues)
+
+
+# ---------------- 提取 ----------------
+
+def test_extract_blocks():
+    md = "前文\n```\n图1\n```\n后文\n```\n模板2\n```\n"
+    blocks = extract_blocks(md)
+    assert [b[1] for b in blocks] == [["图1"], ["模板2"]]
+    assert blocks[0][0] == 2  # 0-based 起始行
+
+
+# ---------------- 真实知识库守卫 ----------------
+
+def test_real_kb_diagrams_all_clean():
+    """全量守卫: 修复后所有 md 的 ASCII 块 0 缺陷、SVG 0 问题, 且 9 个重制 SVG 在位。"""
+    files = sorted(BOOKS_DIR.glob("*.md"))
+    assert len(files) >= 7, f"knowledge_books 目录异常: {BOOKS_DIR}"
+    total_svgs = 0
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        svg_issues = check_svg_blocks(text)
+        assert svg_issues == [], f"{f.name}: {svg_issues}"
+        total_svgs += text.count("<svg")
+        for start, blk in extract_blocks(text):
+            issues = check_ascii_block(blk, start)
+            assert issues == [], f"{f.name} L{start + 1}: {issues}"
+    assert total_svgs >= 9, "重制的 9 个 SVG 不在位"
+
+
+# ---------------- 生成 SVG (knowledge_svgs) 守卫 ----------------
+
+
+def test_generated_svg_functions_all_clean():
+    """全量守卫: knowledge_store 暴露的全部 svg_* 生成函数 0 问题 (越界/重叠/不良构)。"""
+    names = sorted(n for n in dir(_ks) if n.startswith("svg_"))
+    assert len(names) >= 74, f"生成 SVG 数量异常: {len(names)}"
+    for n in names:
+        issues = check_svg_blocks(getattr(_ks, n)())
+        assert issues == [], f"{n}: {issues}"
+
+
+def test_generated_svgs_trader_semantics():
+    """交易者语义锚点: 防止修复后的方向/转义/关键价位语义回退。"""
+    # A股颜色约定: 红涨绿跌
+    assert _ksv.BULL == "#C74040", "阳线/看涨必须保持红色"
+    assert _ksv.BEAR == "#2D9B65", "阴线/看跌必须保持绿色"
+    # 金叉/死叉方向语义: MACD/KDJ/MA 必须同时具备金叉与死叉标注 (方向正确)
+    assert "金叉 (DIF上穿DEA)" in _ks.svg_macd()
+    assert "死叉 (DIF下穿DEA)" in _ks.svg_macd()
+    assert "金叉 (K上穿D)" in _ks.svg_kdj()
+    assert "死叉 (K下穿D)" in _ks.svg_kdj()
+    assert "金叉 (MA5上穿MA10)" in _ks.svg_ma_lines()
+    # XML 转义: 含 < 的文案必须以 &lt; 落盘 (裸 < 会导致 SVG 不良构)
+    assert "阴2收盘 &lt; 阴1收盘" in _ks.svg_kong_fang_pao()
+    assert "收缩区 (&lt;50)" in _ks.svg_pmi()
+    assert "通缩 (CPI &lt; 0)" in _ks.svg_cpi_ppi()
+    assert "弱势区 (&lt;100)" in _ks.svg_dxy()
+    assert "低波动 &lt;15 (自满)" in _ks.svg_vix()
+    assert "超卖区 (&lt;20)" in _ks.svg_rsi()
+    assert "低换手 (&lt;1%)" in _ks.svg_turnover_rate()
+    # 人民币汇率关键点位标注 (y=180→6.20 人民币最强, y=70→7.30 贬值最深)
+    rmb = _ks.svg_rmb_exchange()
+    assert "6.20" in rmb and "7.30" in rmb
