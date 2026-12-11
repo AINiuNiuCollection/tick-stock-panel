@@ -128,8 +128,8 @@ def svg_limit_up_down() -> str:
     # 涨停价水平线
     parts.append(f'<line x1="10" y1="35" x2="220" y2="35" stroke="{BULL}" stroke-width="0.8" stroke-dasharray="4,2"/>')
     parts.append(_label_box(200, 35, "+10%", BULL))
-    # K线: 大阳线触及涨停
-    parts.append(_candle(40, 8, 10, 10, 7.8, 8, 115))
+    # K线: 大阳线触及涨停 (昨收≈9.09, 涨停价10, 开盘9.2在±10%带内)
+    parts.append(_candle(40, 9.2, 10, 10, 9.0, 8, 115))
     parts.append(_candle(60, 9, 10, 10, 8.5, 8, 115, 5))
     parts.append(_candle(80, 9.5, 10, 10, 9, 8, 115, 5))
     parts.append(_candle(100, 9.8, 10, 10, 9.5, 8, 115, 5))
@@ -149,8 +149,8 @@ def svg_limit_up_down() -> str:
     # 跌停价 8元: y = 215 - 8*8 = 151, 与K线坐标系一致
     parts.append(f'<line x1="250" y1="151" x2="460" y2="151" stroke="{BEAR}" stroke-width="0.8" stroke-dasharray="4,2"/>')
     parts.append(_label_box(415, 151, "-10%", BEAR))
-    # K线: 大阴线触及跌停
-    parts.append(_candle(280, 10, 8, 10.2, 7.8, 8, 215))
+    # K线: 大阴线触及跌停 (昨收≈8.89, 跌停价8, 开盘8.8在±10%带内, 最低价不低于跌停价)
+    parts.append(_candle(280, 8.8, 8, 8.85, 8, 8, 215))
     parts.append(_candle(300, 8.5, 8, 8.5, 8, 8, 215, 5))
     parts.append(_candle(320, 8.2, 8, 8.2, 8, 8, 215, 5))
     parts.append(_candle(340, 8.1, 8, 8.1, 8, 8, 215, 5))
@@ -223,26 +223,26 @@ def svg_ex_dividend() -> str:
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
     # 除权前价格
     parts.append(f'<line x1="10" y1="50" x2="240" y2="50" stroke="{BULL}" stroke-width="0.6" stroke-dasharray="3,2"/>')
-    parts.append(_label_box(10, 38, "20.00元", BULL))
+    parts.append(_label_box(10, 26, "20.00元", BULL))
     # K线: 除权前正常波动
     candles_before = [(19.5,20,20.2,19.3),(19.8,20.1,20.3,19.6),(19.9,20,20.2,19.7),(20,19.8,20.1,19.6)]
-    parts.append(_candles_series(candles_before, 40, 30, 12, 290, 5))
+    parts.append(_candles_series(candles_before, 40, 30, 32, 690, 5))
     # 除权日缺口
     parts.append(f'<line x1="160" y1="10" x2="160" y2="210" stroke="{HIGHLIGHT}" stroke-width="1" stroke-dasharray="4,3"/>')
     parts.append(_text(165, 20, "除权除息日", 10, HIGHLIGHT))
-    # 缺口区域 (从除权前价格 Y≈50 到除权后价格 Y≈74)
-    parts.append(f'<rect x="160" y="50" width="4" height="24" fill="{HIGHLIGHT}" opacity="0.3"/>')
+    # 缺口区域 (从除权前价格 Y=50 到除权后价格 Y=114)
+    parts.append(f'<rect x="160" y="50" width="4" height="64" fill="{HIGHLIGHT}" opacity="0.3"/>')
     # 除权后价格
-    parts.append(f'<line x1="160" y1="74" x2="460" y2="74" stroke="{BEAR}" stroke-width="0.6" stroke-dasharray="3,2"/>')
-    parts.append(_label_box(380, 74, "18.00元", BEAR))
+    parts.append(f'<line x1="160" y1="114" x2="460" y2="114" stroke="{BEAR}" stroke-width="0.6" stroke-dasharray="3,2"/>')
+    parts.append(_label_box(380, 114, "18.00元", BEAR))
     # K线: 除权后
     candles_after = [(18.2,18,18.3,17.8),(18.1,18.2,18.4,18),(18,18.1,18.3,17.9),(18.1,18,18.2,17.8)]
-    parts.append(_candles_series(candles_after, 190, 30, 12, 290, 5))
+    parts.append(_candles_series(candles_after, 190, 30, 32, 690, 5))
     # 标注
     parts.append(_text(80, 200, "除权前", 10, TEXT, "middle"))
     parts.append(_text(310, 200, "除权后 (价格下调10%)", 10, TEXT, "middle"))
     # 箭头表示下调
-    parts.append(f'<path d="M 155 52 L 155 72" stroke="{HIGHLIGHT}" stroke-width="1.5" fill="none" marker-end="url(#arrDown)"/>')
+    parts.append(f'<path d="M 155 52 L 155 110" stroke="{HIGHLIGHT}" stroke-width="1.5" fill="none" marker-end="url(#arrDown)"/>')
     parts.append(f'<defs><marker id="arrDown" markerWidth="6" markerHeight="6" refX="3" refY="5" orient="auto"><path d="M0,0 L6,0 L3,5 Z" fill="{HIGHLIGHT}"/></marker></defs>')
     parts.append(_svg_close())
     return "".join(parts)
@@ -399,13 +399,14 @@ def svg_ma_lines() -> str:
         (11.3,11.8,11.9,11.2),(11.8,11.0,11.9,10.9),(11.0,10.0,11.1,9.9),
         (10.0,9.0,10.1,8.9),(9.0,8.2,9.1,8.1),
     ]
-    parts.append(_candles_series(candles, 22, 33, 14, 200, 4))
+    sc, by = 30, 382
+    parts.append(_candles_series(candles, 22, 33, sc, by, 4))
     closes = [c[1] for c in candles]
     # MA5 折线 (黄) — 收盘价5日均值
     ma5_pts = []
     for i in range(4, len(candles)):
         v = sum(closes[i-4:i+1]) / 5
-        ma5_pts.append(f"{22+i*33:.0f},{200-v*14:.1f}")
+        ma5_pts.append(f"{22+i*33:.0f},{by-v*sc:.1f}")
     parts.append(f'<polyline points="{" ".join(ma5_pts)}" fill="none" stroke="{MA5}" stroke-width="1.5" stroke-opacity="0.9"/>')
     # MA10 折线 (蓝) — 前9根用累计均值近似暖机, 之后为真10日均值
     ma10_pts = []
@@ -414,14 +415,14 @@ def svg_ma_lines() -> str:
             s = sum(closes[:i+1]) / (i + 1)
         else:
             s = sum(closes[i-9:i+1]) / 10
-        ma10_pts.append((22 + i * 33, 200 - s * 14))
+        ma10_pts.append((22 + i * 33, by - s * sc))
     parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in ma10_pts)}" fill="none" stroke="{MA10}" stroke-width="1.5" stroke-opacity="0.9"/>')
-    # 金叉: i=7 (MA5 9.96 < MA10 10.04) → i=8 (MA5 10.32 > MA10 10.18), 交叉于 x≈265
-    parts.append(f'<circle cx="265" cy="59" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
-    parts.append(_text(272, 78, "金叉 (MA5上穿MA10)", 9, HIGHLIGHT))
-    # 死叉: i=12 (MA5 10.62 > MA10 10.29) → i=13 (MA5 10.00 < MA10 10.16), 交叉于 x≈440
-    parts.append(f'<circle cx="440" cy="57" r="4" fill="{BEAR}" stroke="#FFF" stroke-width="1"/>')
-    parts.append(_text(470, 38, "死叉 (MA5下穿MA10)", 9, BEAR, "end"))
+    # 金叉: i=7 (MA5 9.96 < MA10 10.04) → i=8 (MA5 10.32 > MA10 10.18), 线性插值得交叉价≈10.09, 交叉于 x≈265
+    parts.append(f'<circle cx="265" cy="{by-10.09*sc:.0f}" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
+    parts.append(_text(272, 98, "金叉 (MA5上穿MA10)", 9, HIGHLIGHT))
+    # 死叉: i=12 (MA5 10.62 > MA10 10.29) → i=13 (MA5 10.00 < MA10 10.16), 线性插值得交叉价≈10.20, 交叉于 x≈440
+    parts.append(f'<circle cx="440" cy="{by-10.20*sc:.0f}" r="4" fill="{BEAR}" stroke="#FFF" stroke-width="1"/>')
+    parts.append(_text(470, 45, "死叉 (MA5下穿MA10)", 9, BEAR, "end"))
     # 图例 (放在左上角, 避开MA线)
     parts.append(f'<rect x="8" y="8" width="62" height="32" fill="{DARK_BG}" opacity="0.85" rx="3"/>')
     parts.append(f'<line x1="12" y1="18" x2="28" y2="18" stroke="{MA5}" stroke-width="2"/>')
@@ -433,45 +434,57 @@ def svg_ma_lines() -> str:
 
 
 def svg_macd() -> str:
-    """MACD: DIF/DEA线 + 柱线 + 金叉/死叉。"""
+    """MACD: DIF/DEA线 + 柱线 + 金叉/死叉 (均由价格序列真实计算)。"""
     w, h = 500, 240
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
     # 零轴
-    parts.append(f'<line x1="10" y1="120" x2="490" y2="120" stroke="{NEUTRAL}" stroke-width="0.8"/>')
-    parts.append(_text(15, 115, "0", 9, TEXT_LIGHT))
-    # DIF线 (蓝)
-    dif_pts = [(30,120-20),(60,120-15),(90,120-8),(120,120-3),(150,120+5),
-               (180,120+15),(210,120+22),(240,120+18),(270,120+10),(300,120+3),
-               (330,120-5),(360,120-12),(390,120-18),(420,120-15),(450,120-8)]
-    parts.append(f'<polyline points="{" ".join(f"{x},{y}" for x,y in dif_pts)}" fill="none" stroke="{MA10}" stroke-width="1.5"/>')
-    # DEA线 (黄)
-    dea_pts = [(30,120-15),(60,120-12),(90,120-8),(120,120-4),(150,120+1),
-               (180,120+8),(210,120+15),(240,120+17),(270,120+14),(300,120+8),
-               (330,120+1),(360,120-6),(390,120-12),(420,120-14),(450,120-11)]
-    parts.append(f'<polyline points="{" ".join(f"{x},{y}" for x,y in dea_pts)}" fill="none" stroke="{MA5}" stroke-width="1.5"/>')
-    # MACD柱 (柱值=DIF-DEA, 从零轴y=120绘制)
     zero_y = 120
-    for i, (x, _) in enumerate(dif_pts):
-        dif_y = dif_pts[i][1]
-        dea_y = dea_pts[i][1]
-        # 柱高度 ∝ (DIF - DEA), y越小=值越大, 所以 dif_y-dea_y < 0 表示DIF在DEA上方=正值
-        hist = dea_y - dif_y  # 正值表示DIF>DEA → 红柱(零轴上方)
-        if abs(hist) < 1:
+    parts.append(f'<line x1="10" y1="{zero_y}" x2="490" y2="{zero_y}" stroke="{NEUTRAL}" stroke-width="0.8"/>')
+    parts.append(_text(15, zero_y - 5, "0", 9, TEXT_LIGHT))
+    # 价格序列: 下跌→筑底→上涨→冲高→回落(触发死叉)
+    closes = [10.6,10.5,10.35,10.2,10.05,9.9,9.75,9.6,9.5,9.45,
+              9.5,9.65,9.85,10.1,10.35,10.6,10.8,10.95,11.05,11.1,
+              11.05,10.9,10.7,10.45,10.2,9.95,9.75,9.6]
+    # DIF = EMA12 - EMA26; DEA = DIF 的 EMA9
+    e12 = e26 = closes[0]
+    difs, deas = [], []
+    d = 0.0
+    for p in closes:
+        e12 += (p - e12) * 2 / 13
+        e26 += (p - e26) * 2 / 27
+        difs.append(e12 - e26)
+        d += (difs[-1] - d) * 2 / 10
+        deas.append(d)
+    n = len(closes)
+    span = max(abs(v) for v in difs + deas) or 1.0
+    k = 55 / span  # 指标值映射为 ±55px
+    xs = [30 + i * 420 / (n - 1) for i in range(n)]
+    dif_pts = [(xs[i], zero_y - difs[i] * k) for i in range(n)]
+    dea_pts = [(xs[i], zero_y - deas[i] * k) for i in range(n)]
+    parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in dif_pts)}" fill="none" stroke="{MA10}" stroke-width="1.5"/>')
+    parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in dea_pts)}" fill="none" stroke="{MA5}" stroke-width="1.5"/>')
+    # MACD柱 (柱值 = DIF - DEA, 从零轴绘制)
+    for i in range(n):
+        hist = difs[i] - deas[i]
+        hpx = abs(hist) * k
+        if hpx < 1:
             continue
         color = BULL if hist > 0 else BEAR
         if hist > 0:
-            # 红柱: 从零轴向上(y减小方向)
-            top = zero_y - hist
-            parts.append(f'<rect x="{x-3}" y="{top:.0f}" width="6" height="{hist:.0f}" fill="{color}" opacity="0.6"/>')
+            parts.append(f'<rect x="{xs[i]-3:.1f}" y="{zero_y-hpx:.1f}" width="6" height="{hpx:.1f}" fill="{color}" opacity="0.6"/>')
         else:
-            # 绿柱: 从零轴向下(y增大方向)
-            parts.append(f'<rect x="{x-3}" y="{zero_y}" width="6" height="{abs(hist):.0f}" fill="{color}" opacity="0.6"/>')
-    # 金叉标注: DIF 在 x≈246 由下方上穿 DEA (x=240: DIF 138>DEA 137 → x=270: DIF 130<DEA 134)
-    parts.append(f'<circle cx="246" cy="136" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
-    parts.append(_text(254, 158, "金叉 (DIF上穿DEA)", 9, HIGHLIGHT))
-    # 死叉标注: DIF 在 x≈427 由上方下穿 DEA (x=420: DIF 105<DEA 106 → x=450: DIF 112>DEA 109)
-    parts.append(f'<circle cx="427" cy="107" r="4" fill="{BEAR}" stroke="#FFF" stroke-width="1"/>')
-    parts.append(_text(348, 90, "死叉 (DIF下穿DEA)", 9, BEAR))
+            parts.append(f'<rect x="{xs[i]-3:.1f}" y="{zero_y}" width="6" height="{hpx:.1f}" fill="{color}" opacity="0.6"/>')
+    # 金叉/死叉: DIF-DEA 符号翻转处自动标注 (跳过前5根暖机噪声)
+    for i in range(5, n):
+        prev, cur = difs[i-1] - deas[i-1], difs[i] - deas[i]
+        if prev <= 0 < cur:  # 金叉
+            cx, cy = xs[i], zero_y - difs[i] * k
+            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
+            parts.append(_text(cx - 8, cy + 24, "金叉 (DIF上穿DEA)", 9, HIGHLIGHT, "end"))
+        elif prev >= 0 > cur:  # 死叉
+            cx, cy = xs[i], zero_y - difs[i] * k
+            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4" fill="{BEAR}" stroke="#FFF" stroke-width="1"/>')
+            parts.append(_text(cx - 8, cy - 12, "死叉 (DIF下穿DEA)", 9, BEAR, "end"))
     # 图例
     parts.append(f'<line x1="380" y1="20" x2="400" y2="20" stroke="{MA10}" stroke-width="2"/>')
     parts.append(_text(405, 23, "DIF", 9, MA10))
@@ -535,11 +548,14 @@ def svg_kdj() -> str:
              (210,85),(240,105),(270,130),(300,155),(330,172),(360,182),
              (390,178),(420,160),(450,135)]
     parts.append(f'<polyline points="{" ".join(f"{x},{y}" for x,y in d_pts)}" fill="none" stroke="{MA5}" stroke-width="1.5"/>')
-    # J线 (紫) - 更极端
-    j_pts = [(30,150),(60,120),(90,75),(120,45),(150,35),(180,45),
-             (210,70),(240,105),(270,145),(300,175),(330,190),(360,200),
-             (390,170),(420,135),(450,95)]
-    parts.append(f'<polyline points="{" ".join(f"{x},{y}" for x,y in j_pts)}" fill="none" stroke="{MA20}" stroke-width="1.5"/>')
+    # J线 (紫) - 由 J = 3K - 2D 逐点计算 (与图例公式严格一致)
+    def _v_of_y(y: float) -> float:
+        return 80 - (y - 48) * 60 / 144  # 80@y=48, 20@y=192
+    def _y_of_v(v: float) -> float:
+        return 48 + (80 - v) * 144 / 60
+    j_pts = [(xk, _y_of_v(3 * _v_of_y(yk) - 2 * _v_of_y(yd)))
+             for (xk, yk), (xd, yd) in zip(k_pts, d_pts)]
+    parts.append(f'<polyline points="{" ".join(f"{x},{y:.0f}" for x,y in j_pts)}" fill="none" stroke="{MA20}" stroke-width="1.5"/>')
     # 金叉: K 在 x≈382 由下方上穿 D (x=360: K 190>D 182 → x=390: K 175<D 178), 低位金叉
     parts.append(f'<circle cx="382" cy="179" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
     parts.append(_text(390, 212, "金叉 (K上穿D)", 9, HIGHLIGHT))
@@ -558,38 +574,47 @@ def svg_kdj() -> str:
 
 
 def svg_boll() -> str:
-    """布林带: 上中下三轨 + 价格通道。"""
+    """布林带: 中轨MA + 上下轨(±2σ) 由收盘价真实计算。"""
     w, h = 500, 240
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # 上轨
-    upper = [(30,40),(60,38),(90,42),(120,45),(150,42),(180,38),(210,35),
-             (240,32),(270,35),(300,42),(330,50),(360,55),(390,52),(420,48),(450,45)]
-    # 中轨 (MA20)
-    mid = [(30,100),(60,98),(90,95),(120,92),(150,90),(180,88),(210,85),
-           (240,82),(270,85),(300,90),(330,95),(360,100),(390,102),(420,100),(450,98)]
-    # 下轨
-    lower = [(30,160),(60,158),(90,155),(120,150),(150,148),(180,145),(210,142),
-             (240,140),(270,145),(300,150),(330,155),(360,160),(390,165),(420,162),(450,158)]
-    # 通道填充
-    channel_pts = [p for p in upper] + [p for p in reversed(lower)]
-    parts.append(f'<polygon points="{" ".join(f"{x},{y}" for x,y in channel_pts)}" fill="rgba(59,130,246,0.05)"/>')
-    parts.append(f'<polyline points="{" ".join(f"{x},{y}" for x,y in upper)}" fill="none" stroke="{BEAR}" stroke-width="1"/>')
-    parts.append(f'<polyline points="{" ".join(f"{x},{y}" for x,y in mid)}" fill="none" stroke="{MA5}" stroke-width="1" stroke-dasharray="3,2"/>')
-    parts.append(f'<polyline points="{" ".join(f"{x},{y}" for x,y in lower)}" fill="none" stroke="{BULL}" stroke-width="1"/>')
-    # K线
-    candles = [(10.2,10.5,10.6,10),(10.4,10.3,10.7,10.1),(10.3,10.6,10.8,10.2),
-               (10.5,10.9,11,10.4),(10.8,10.7,11.1,10.5),(10.6,11,11.2,10.5),
-               (10.9,11.2,11.3,10.8),(11,10.8,11.3,10.7),(10.7,11,11.2,10.6),
-               (10.9,10.7,11.1,10.5),(10.6,10.9,11,10.5),(10.8,10.6,11,10.4)]
-    parts.append(_candles_series(candles, 40, 34, 12, 200, 4))
-    # 缩口标注
-    parts.append(f'<circle cx="240" cy="82" r="5" fill="none" stroke="{HIGHLIGHT}" stroke-width="1.5"/>')
-    parts.append(_text(250, 75, "缩口→变盘", 9, HIGHLIGHT))
+    # K线: 中轨附近震荡 → 冲上轨 → 回落 → 缩口 → 探下轨
+    candles = [(10.1,10.2,10.25,10.0),(10.2,10.3,10.35,10.1),(10.3,10.5,10.55,10.25),
+               (10.5,10.7,10.8,10.45),(10.7,11.0,11.15,10.65),(10.9,11.2,11.4,10.85),
+               (11.2,11.1,11.25,11.0),(11.1,10.8,11.15,10.7),(10.8,10.4,10.85,10.3),
+               (10.4,10.0,10.45,9.9),(10.0,9.8,10.05,9.5),(9.8,10.0,10.1,9.75)]
+    closes = [c[1] for c in candles]
+    n = len(candles)
+    # 三轨: mid=滚动均值, upper/lower=mid±2σ (窗口5, 不足时用可得窗口)
+    mid_v, up_v, lo_v = [], [], []
+    for i in range(n):
+        win = closes[max(0, i - 4):i + 1]
+        m = sum(win) / len(win)
+        s = (sum((x - m) ** 2 for x in win) / len(win)) ** 0.5
+        mid_v.append(m)
+        up_v.append(m + 2 * s)
+        lo_v.append(m - 2 * s)
+    sc, by = 57, 700  # 价11.6→y≈38, 价9.4→y≈164
+    parts.append(_candles_series(candles, 40, 34, sc, by, 5))
+    xs = [40 + i * 34 for i in range(n)]
+    up_pts = [(xs[i], by - up_v[i] * sc) for i in range(n)]
+    mid_pts = [(xs[i], by - mid_v[i] * sc) for i in range(n)]
+    lo_pts = [(xs[i], by - lo_v[i] * sc) for i in range(n)]
+    channel_pts = up_pts + list(reversed(lo_pts))
+    parts.append(f'<polygon points="{" ".join(f"{x},{y:.1f}" for x,y in channel_pts)}" fill="rgba(59,130,246,0.05)"/>')
+    parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in up_pts)}" fill="none" stroke="{BEAR}" stroke-width="1"/>')
+    parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in mid_pts)}" fill="none" stroke="{MA5}" stroke-width="1" stroke-dasharray="3,2"/>')
+    parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in lo_pts)}" fill="none" stroke="{BULL}" stroke-width="1"/>')
+    # 缩口标注: 取上下轨宽度最小处 (排除前4根暖机), 其后价格向下变盘
+    i_sq = min(range(4, n), key=lambda i: up_v[i] - lo_v[i])
+    sq_x, sq_y = xs[i_sq], by - up_v[i_sq] * sc
+    parts.append(f'<circle cx="{sq_x}" cy="{sq_y:.1f}" r="4" fill="none" stroke="{HIGHLIGHT}" stroke-width="1.5"/>')
+    parts.append(f'<line x1="{sq_x}" y1="{sq_y-6:.1f}" x2="{sq_x}" y2="24" stroke="{HIGHLIGHT}" stroke-width="0.6" stroke-dasharray="2,2"/>')
+    parts.append(_text(sq_x, 20, "缩口→变盘", 9, HIGHLIGHT, "middle"))
     # 图例
     parts.append(f'<line x1="370" y1="15" x2="390" y2="15" stroke="{BEAR}" stroke-width="2"/>')
     parts.append(_text(395, 18, "上轨", 9, BEAR))
     parts.append(f'<line x1="370" y1="30" x2="390" y2="30" stroke="{MA5}" stroke-width="2" stroke-dasharray="3,2"/>')
-    parts.append(_text(395, 33, "中轨(MA20)", 9, MA5))
+    parts.append(_text(395, 33, "中轨(MA)", 9, MA5))
     parts.append(f'<line x1="370" y1="45" x2="390" y2="45" stroke="{BULL}" stroke-width="2"/>')
     parts.append(_text(395, 48, "下轨", 9, BULL))
     parts.append(_svg_close())
@@ -604,7 +629,7 @@ def svg_volume_price() -> str:
     parts.append(_text(80, 18, "价涨量增 (健康)", 10, BULL))
     candles1 = [(10,10.3,10.4,9.9),(10.2,10.6,10.7,10.1),(10.5,10.9,11,10.4),
                 (10.8,11.2,11.3,10.7),(11,11.5,11.6,10.9)]
-    parts.append(_candles_series(candles1, 30, 30, 18, 180, 5))
+    parts.append(_candles_series(candles1, 30, 30, 30, 380, 5))
     vols1 = [8, 12, 18, 25, 32]
     for i, v in enumerate(vols1):
         parts.append(f'<rect x="{25+i*30:.0f}" y="{240-v}" width="10" height="{v}" fill="{BULL}" opacity="0.6"/>')
@@ -612,7 +637,7 @@ def svg_volume_price() -> str:
     parts.append(_text(340, 18, "价涨量缩 (背离)", 10, HIGHLIGHT))
     candles2 = [(10,10.3,10.4,9.9),(10.2,10.6,10.7,10.1),(10.5,10.9,11,10.4),
                 (10.8,11.2,11.3,10.7),(11,11.5,11.6,10.9)]
-    parts.append(_candles_series(candles2, 290, 30, 18, 180, 5))
+    parts.append(_candles_series(candles2, 290, 30, 30, 380, 5))
     vols2 = [30, 25, 18, 12, 8]
     for i, v in enumerate(vols2):
         parts.append(f'<rect x="{285+i*30:.0f}" y="{240-v}" width="10" height="{v}" fill="{HIGHLIGHT}" opacity="0.6"/>')
@@ -677,27 +702,37 @@ def svg_atr() -> str:
 
 
 def svg_ema_vs_sma() -> str:
-    """EMA vs SMA 灵敏度对比。"""
+    """EMA vs SMA 灵敏度对比 (两线均由收盘价真实计算)。"""
     w, h = 500, 240
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # K线
-    candles = [(10,10.2,10.3,9.8),(10.1,10,10.4,9.7),(9.9,10.5,10.6,9.8),
-               (10.4,11,11.1,10.3),(10.9,10.7,11.2,10.5),(10.6,11.3,11.4,10.5),
-               (11.2,11,11.5,10.8),(10.9,11.6,11.7,10.8)]
-    parts.append(_candles_series(candles, 30, 50, 15, 210, 5))
-    # SMA (灰, 滞后)
-    sma_pts = [(30,210-10.1*15),(80,210-10.2*15),(130,210-10.4*15),
-               (180,210-10.7*15),(230,210-10.9*15),(280,210-11.0*15),
-               (330,210-11.1*15),(380,210-11.2*15)]
+    # K线: 先回落 → V形反转上行 (反转处 EMA 反应更快)
+    candles = [(10.1,10.2,10.3,10.0),(10.2,10.0,10.25,9.8),(10.0,9.7,10.05,9.5),
+               (9.8,10.6,10.7,9.75),(10.7,11.2,11.3,10.6),(11.1,11.5,11.6,11.0),
+               (11.4,11.3,11.5,11.2),(11.3,11.7,11.8,11.2)]
+    closes = [c[1] for c in candles]
+    n = len(candles)
+    # SMA5 (灰, 滞后) 与 EMA5 (蓝, 灵敏): α=2/(5+1)
+    sma_v, ema_v = [], []
+    alpha = 2 / 6
+    e = closes[0]
+    for i in range(n):
+        win = closes[max(0, i - 4):i + 1]
+        sma_v.append(sum(win) / len(win))
+        e += alpha * (closes[i] - e)
+        ema_v.append(e)
+    sc, by = 57, 718  # 价11.8→y≈45, 价9.5→y≈176
+    parts.append(_candles_series(candles, 30, 50, sc, by, 5))
+    xs = [30 + i * 50 for i in range(n)]
+    sma_pts = [(xs[i], by - sma_v[i] * sc) for i in range(n)]
+    ema_pts = [(xs[i], by - ema_v[i] * sc) for i in range(n)]
     parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in sma_pts)}" fill="none" stroke="{NEUTRAL}" stroke-width="1.5"/>')
-    # EMA (蓝, 灵敏)
-    ema_pts = [(30,210-10.1*15),(80,210-10.3*15),(130,210-10.7*15),
-               (180,210-11.0*15),(230,210-11.1*15),(280,210-11.2*15),
-               (330,210-11.3*15),(380,210-11.4*15)]
     parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in ema_pts)}" fill="none" stroke="{MA10}" stroke-width="1.5"/>')
-    # 差距标注
-    parts.append(f'<line x1="130" y1="{210-10.4*15:.1f}" x2="130" y2="{210-10.7*15:.1f}" stroke="{HIGHLIGHT}" stroke-width="1"/>')
-    parts.append(_text(135, 85, "EMA更灵敏", 9, HIGHLIGHT))
+    # 差距标注: 取 EMA 领先 SMA 最大处
+    i_gap = max(range(n), key=lambda i: ema_v[i] - sma_v[i])
+    gx = xs[i_gap]
+    y_ema, y_sma = by - ema_v[i_gap] * sc, by - sma_v[i_gap] * sc
+    parts.append(f'<line x1="{gx}" y1="{y_ema:.1f}" x2="{gx}" y2="{y_sma:.1f}" stroke="{HIGHLIGHT}" stroke-width="1.5"/>')
+    parts.append(_text(gx + 6, y_sma + 14, "EMA更灵敏", 9, HIGHLIGHT))
     # 图例
     parts.append(f'<line x1="370" y1="15" x2="390" y2="15" stroke="{MA10}" stroke-width="2"/>')
     parts.append(_text(395, 18, "EMA", 9, MA10))
@@ -711,23 +746,24 @@ def svg_sar() -> str:
     """SAR抛物线: 止损点跟随。"""
     w, h = 500, 240
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
+    sc, by = 45, 560  # 价9.9→y=114.5, 价11.3→y=51.5, K线铺满画布中部
     # 上涨段K线
     candles_up = [(10,10.3,10.4,9.9),(10.2,10.5,10.6,10.1),(10.4,10.8,10.9,10.3),
                   (10.7,11,11.1,10.6),(10.9,11.2,11.3,10.8)]
-    parts.append(_candles_series(candles_up, 30, 35, 18, 200, 5))
-    # SAR点 (在K线下方, 逐步上移)
-    sar_up = [(30,185),(65,178),(100,170),(135,162),(170,155)]
+    parts.append(_candles_series(candles_up, 30, 35, sc, by, 5))
+    # SAR点 (在K线下方, 抛物线逐步上移紧跟低点)
+    sar_up = [(30,132),(65,120),(100,108),(135,95),(170,84)]
     for x, y in sar_up:
         parts.append(f'<circle cx="{x}" cy="{y}" r="3" fill="{BULL}"/>')
-    # 顶部翻转
-    parts.append(f'<circle cx="205" cy="150" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
-    parts.append(_text(210, 145, "SAR翻转", 9, HIGHLIGHT))
+    # 顶部翻转 (SAR 跳到K线上方)
+    parts.append(f'<circle cx="205" cy="40" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
+    parts.append(_text(212, 34, "SAR翻转", 9, HIGHLIGHT))
     # 下跌段K线
     candles_dn = [(11.2,10.9,11.3,10.8),(11,10.7,11.1,10.6),(10.8,10.5,10.9,10.4),
                   (10.6,10.3,10.7,10.2),(10.4,10.1,10.5,10)]
-    parts.append(_candles_series(candles_dn, 205, 35, 18, 200, 5))
-    # SAR点 (在K线上方, 逐步下移)
-    sar_dn = [(205,135),(240,145),(275,155),(310,165),(345,175)]
+    parts.append(_candles_series(candles_dn, 205, 35, sc, by, 5))
+    # SAR点 (在K线上方, 抛物线逐步下移压向高点)
+    sar_dn = [(240,48),(275,58),(310,72),(345,84)]
     for x, y in sar_dn:
         parts.append(f'<circle cx="{x}" cy="{y}" r="3" fill="{BEAR}"/>')
     # 标注
@@ -859,53 +895,63 @@ def svg_doji() -> str:
 
 
 def svg_morning_star() -> str:
-    """早晨之星: 三K线底部反转。"""
-    w, h = 400, 260
+    """早晨之星: 下跌趋势中三K线底部反转。"""
+    w, h = 460, 260
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
+    sc, by = 40, 513  # 价12.2→y=25, 价8.8→y=161
+    # 前置下跌趋势 (灰色小K线, 提供趋势上下文)
+    parts.append(_candle(25, 12.1, 11.6, 12.2, 11.4, sc, by, 5))
+    parts.append(_candle(48, 11.7, 11.2, 11.8, 11.1, sc, by, 5))
+    parts.append(_text(36, 18, "下跌趋势", 8, TEXT_LIGHT, "middle"))
     # 第一根: 大阴线
-    parts.append(_candle(60, 11, 9.5, 11.1, 9.3, 22, 240, 8))
-    parts.append(_text(60, 250, "1.大阴线", 9, BEAR, "middle"))
+    parts.append(_candle(90, 11, 9.5, 11.1, 9.3, sc, by, 8))
+    parts.append(_text(90, 178, "1.大阴线", 9, BEAR, "middle"))
     # 第二根: 小实体 (向下跳空)
-    parts.append(_candle(140, 9.0, 9.1, 9.2, 8.8, 22, 240, 5))
-    parts.append(_text(140, 250, "2.小实体", 9, NEUTRAL, "middle"))
-    # 跳空缺口
-    parts.append(f'<rect x="100" y="100" width="40" height="15" fill="rgba(245,158,11,0.1)" stroke="{HIGHLIGHT}" stroke-width="0.5" rx="2"/>')
-    parts.append(_text(120, 112, "缺口", 8, HIGHLIGHT, "middle"))
-    # 第三根: 大阳线 (深入第一根实体)
-    parts.append(_candle(220, 9.2, 10.5, 10.6, 9.1, 22, 240, 8))
-    parts.append(_text(220, 250, "3.大阳线", 9, BULL, "middle"))
+    parts.append(_candle(170, 9.0, 9.1, 9.2, 8.8, sc, by, 5))
+    parts.append(_text(170, 178, "2.小实体", 9, NEUTRAL, "middle"))
+    # 跳空缺口 (第1根低点9.3 与 第2根高点9.2 之间)
+    parts.append(f'<rect x="115" y="140" width="40" height="8" fill="rgba(245,158,11,0.1)" stroke="{HIGHLIGHT}" stroke-width="0.5" rx="2"/>')
+    parts.append(_text(135, 134, "缺口", 8, HIGHLIGHT, "middle"))
+    # 第三根: 大阳线 (收盘深入第一根实体50%以上)
+    parts.append(_candle(250, 9.2, 10.5, 10.6, 9.1, sc, by, 8))
+    parts.append(_text(250, 178, "3.大阳线", 9, BULL, "middle"))
     # 深入标注 (放在顶部, 避开K线)
-    parts.append(_text(140, 15, "深入阴线50%+", 9, HIGHLIGHT, "middle"))
+    parts.append(_text(250, 15, "深入阴线50%+", 9, HIGHLIGHT, "middle"))
     # 箭头
-    parts.append(f'<path d="M 280 200 L 280 100" stroke="{BULL}" stroke-width="2" fill="none" marker-end="url(#arrMS)"/>')
+    parts.append(f'<path d="M 320 150 L 320 60" stroke="{BULL}" stroke-width="2" fill="none" marker-end="url(#arrMS)"/>')
     parts.append(f'<defs><marker id="arrMS" markerWidth="8" markerHeight="8" refX="4" refY="0" orient="auto"><path d="M0,8 L4,0 L8,8 Z" fill="{BULL}"/></marker></defs>')
-    parts.append(_text(320, 150, "反转\n向上", 10, BULL))
+    parts.append(_text(340, 108, "反转\n向上", 10, BULL))
     parts.append(_svg_close())
     return "".join(parts)
 
 
 def svg_evening_star() -> str:
-    """黄昏之星: 三K线顶部反转。"""
-    w, h = 400, 260
+    """黄昏之星: 上涨趋势中三K线顶部反转。"""
+    w, h = 460, 260
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
+    sc, by = 40, 513  # 价11.0→y=73, 价8.8→y=161
+    # 前置上涨趋势 (灰色小K线, 提供趋势上下文)
+    parts.append(_candle(25, 8.9, 9.3, 9.4, 8.8, sc, by, 5))
+    parts.append(_candle(48, 9.4, 9.9, 10.0, 9.3, sc, by, 5))
+    parts.append(_text(36, 105, "上涨趋势", 8, TEXT_LIGHT, "middle"))
     # 第一根: 大阳线
-    parts.append(_candle(60, 9, 10.5, 10.6, 8.9, 22, 240, 8))
-    parts.append(_text(60, 250, "1.大阳线", 9, BULL, "middle"))
+    parts.append(_candle(90, 9.9, 10.5, 10.6, 9.8, sc, by, 8))
+    parts.append(_text(90, 178, "1.大阳线", 9, BULL, "middle"))
     # 第二根: 小实体 (向上跳空)
-    parts.append(_candle(140, 10.7, 10.8, 10.9, 10.7, 22, 240, 5))
-    parts.append(_text(140, 250, "2.小实体", 9, NEUTRAL, "middle"))
-    # 跳空缺口
-    parts.append(f'<rect x="100" y="90" width="40" height="15" fill="rgba(245,158,11,0.1)" stroke="{HIGHLIGHT}" stroke-width="0.5" rx="2"/>')
-    parts.append(_text(120, 102, "缺口", 8, HIGHLIGHT, "middle"))
-    # 第三根: 大阴线 (深入第一根实体)
-    parts.append(_candle(220, 10.5, 9.2, 10.6, 9.1, 22, 240, 8))
-    parts.append(_text(220, 250, "3.大阴线", 9, BEAR, "middle"))
+    parts.append(_candle(170, 10.8, 10.85, 10.95, 10.75, sc, by, 5))
+    parts.append(_text(170, 178, "2.小实体", 9, NEUTRAL, "middle"))
+    # 跳空缺口 (第1根高点10.6 与 第2根低点10.75 之间)
+    parts.append(f'<rect x="115" y="82" width="40" height="8" fill="rgba(245,158,11,0.1)" stroke="{HIGHLIGHT}" stroke-width="0.5" rx="2"/>')
+    parts.append(_text(135, 76, "缺口", 8, HIGHLIGHT, "middle"))
+    # 第三根: 大阴线 (收盘深入第一根实体50%以上)
+    parts.append(_candle(250, 10.9, 9.4, 11.0, 9.3, sc, by, 8))
+    parts.append(_text(250, 178, "3.大阴线", 9, BEAR, "middle"))
     # 深入标注 (放在顶部, 避开K线)
-    parts.append(_text(140, 15, "深入阳线50%+", 9, HIGHLIGHT, "middle"))
+    parts.append(_text(250, 15, "深入阳线50%+", 9, HIGHLIGHT, "middle"))
     # 箭头向下
-    parts.append(f'<path d="M 280 100 L 280 200" stroke="{BEAR}" stroke-width="2" fill="none" marker-end="url(#arrES)"/>')
+    parts.append(f'<path d="M 320 60 L 320 150" stroke="{BEAR}" stroke-width="2" fill="none" marker-end="url(#arrES)"/>')
     parts.append(f'<defs><marker id="arrES" markerWidth="8" markerHeight="8" refX="4" refY="8" orient="auto"><path d="M0,0 L4,8 L8,0 Z" fill="{BEAR}"/></marker></defs>')
-    parts.append(_text(320, 150, "反转\n向下", 10, BEAR))
+    parts.append(_text(340, 108, "反转\n向下", 10, BEAR))
     parts.append(_svg_close())
     return "".join(parts)
 
@@ -958,27 +1004,34 @@ def svg_harami() -> str:
     """孕线: 小实体被大实体包含。"""
     w, h = 400, 260
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # 看涨孕线 (左)
+    # 看涨孕线 (左): 下跌趋势 → 大阴线 → 孕小阳线(实体被包含) → 预示反转
     parts.append(_text(100, 18, "看涨孕线", 10, BULL, "middle"))
-    # 大阴线
-    parts.append(_candle(60, 10.5, 9, 10.6, 8.9, 22, 240, 8))
-    # 小阳线 (在阴线实体内)
-    parts.append(_candle(120, 9.3, 9.5, 9.6, 9.2, 22, 240, 4))
+    sc, by = 79, 875
+    # 前置下跌趋势
+    parts.append(_candle(25, 10.6, 10.35, 10.7, 10.2, sc, by, 4))
+    parts.append(_candle(65, 10.4, 10.1, 10.45, 10.0, sc, by, 4))
+    parts.append(_text(45, 105, "下跌趋势", 8, TEXT_LIGHT, "middle"))
+    # 大阴线 + 孕小阳线 (高低点完全在大阴线实体内)
+    parts.append(_candle(110, 10.05, 8.9, 10.1, 8.85, sc, by, 7))
+    parts.append(_candle(155, 9.0, 9.3, 9.4, 8.95, sc, by, 4))
     # 包含框
-    parts.append(f'<rect x="114" y="26" width="12" height="14" fill="none" stroke="{HIGHLIGHT}" stroke-width="1" stroke-dasharray="3,2"/>')
+    parts.append(f'<rect x="149" y="126" width="12" height="48" fill="none" stroke="{HIGHLIGHT}" stroke-width="1" stroke-dasharray="3,2"/>')
     parts.append(_text(100, 250, "小实体在大实体内", 9, HIGHLIGHT, "middle"))
 
     # 分隔
     parts.append(f'<line x1="200" y1="10" x2="200" y2="255" stroke="{BORDER}" stroke-width="0.5"/>')
 
-    # 看跌孕线 (右)
+    # 看跌孕线 (右): 上涨趋势 → 大阳线 → 孕小阴线(实体被包含) → 预示反转
     parts.append(_text(310, 18, "看跌孕线", 10, BEAR, "middle"))
-    # 大阳线
-    parts.append(_candle(240, 9, 10.5, 10.6, 8.9, 22, 240, 8))
-    # 小阴线 (在阳线实体内)
-    parts.append(_candle(300, 10.2, 10.0, 10.3, 9.9, 22, 240, 4))
+    # 前置上涨趋势
+    parts.append(_candle(225, 8.9, 9.2, 9.25, 8.85, sc, by, 4))
+    parts.append(_candle(265, 9.25, 9.6, 9.65, 9.2, sc, by, 4))
+    parts.append(_text(245, 195, "上涨趋势", 8, TEXT_LIGHT, "middle"))
+    # 大阳线 + 孕小阴线 (高低点完全在大阳线实体内)
+    parts.append(_candle(310, 9.6, 10.75, 10.8, 9.55, sc, by, 7))
+    parts.append(_candle(355, 10.35, 10.1, 10.4, 10.05, sc, by, 4))
     # 包含框
-    parts.append(f'<rect x="294" y="11" width="12" height="14" fill="none" stroke="{HIGHLIGHT}" stroke-width="1" stroke-dasharray="3,2"/>')
+    parts.append(f'<rect x="349" y="48" width="12" height="34" fill="none" stroke="{HIGHLIGHT}" stroke-width="1" stroke-dasharray="3,2"/>')
     parts.append(_text(310, 250, "小实体在大实体内", 9, HIGHLIGHT, "middle"))
     parts.append(_svg_close())
     return "".join(parts)
@@ -1121,19 +1174,20 @@ def svg_bottom_fractal() -> str:
     # 下跌趋势
     candles = [(10.0,9.7,10.1,9.6),(9.8,9.4,9.9,9.3),(9.5,9.2,9.6,9.1),
                (9.3,9.0,9.4,8.8),(9.1,9.4,9.5,9.0),(9.4,9.7,9.8,9.3),(9.7,10.0,10.1,9.6)]
-    parts.append(_candles_series(candles, 50, 45, 22, 230, 6))
+    sc, by = 60, 696  # 价10.1→y=90, 价8.8→y=168, K线铺满画布中部
+    parts.append(_candles_series(candles, 50, 45, sc, by, 6))
     # 底分形标注: 第4根(中间最低)
-    parts.append(f'<circle cx="185" cy="{230-8.8*22:.0f}" r="6" fill="none" stroke="{BULL}" stroke-width="1.5"/>')
+    parts.append(f'<circle cx="185" cy="{by-8.8*sc:.0f}" r="6" fill="none" stroke="{BULL}" stroke-width="1.5"/>')
     # 连接三根低点
     x1, x2, x3 = 140, 185, 230
-    y1 = 230 - 9.1 * 22
-    y2 = 230 - 8.8 * 22
-    y3 = 230 - 9.0 * 22
+    y1 = by - 9.1 * sc
+    y2 = by - 8.8 * sc
+    y3 = by - 9.0 * sc
     parts.append(f'<polyline points="{x1},{y1:.0f} {x2},{y2:.0f} {x3},{y3:.0f}" fill="none" stroke="{BULL}" stroke-width="1.2"/>')
     parts.append(_text(250, y2 - 8, "中间低点最低", 9, BULL))
     parts.append(_text(250, y2 + 6, "→ 底分形", 9, BULL))
-    # 上涨箭头
-    parts.append(f'<path d="M 185 {y2-15:.0f} L 185 {y2-40:.0f}" stroke="{BULL}" stroke-width="1.5" fill="none" marker-end="url(#arrBF)"/>')
+    # 上涨箭头 (自低点下方指向上方, 不穿过K线)
+    parts.append(f'<path d="M 185 {y2+27:.0f} L 185 {y2+7:.0f}" stroke="{BULL}" stroke-width="1.5" fill="none" marker-end="url(#arrBF)"/>')
     parts.append(f'<defs><marker id="arrBF" markerWidth="6" markerHeight="6" refX="3" refY="0" orient="auto"><path d="M0,6 L3,0 L6,6 Z" fill="{BULL}"/></marker></defs>')
     parts.append(_text(185, 250, "趋势可能向上", 9, BULL, "middle"))
     parts.append(_svg_close())
@@ -1264,18 +1318,19 @@ def svg_low_buy() -> str:
                (11.1,10.8,11.4,10.9),(10.9,10.7,11,10.8),(10.8,11,11.05,10.75),
                (10.8,11.3,11.4,10.7),(11.2,11.6,11.7,11.1),(11.5,12,12.1,11.4)]
     parts.append(_candles_series(candles, 30, 45, 14, 220, 5))
-    # MA10 线
-    ma_pts = [(30,220-10.3*14),(75,220-10.6*14),(120,220-10.9*14),
-              (165,220-11.0*14),(210,220-10.9*14),(255,220-10.8*14),
-              (300,220-11.0*14),(345,220-11.3*14),(390,220-11.6*14)]
+    # MA10 线 — 由收盘价滚动均值计算 (前9根用累计均值近似暖机)
+    closes = [c[1] for c in candles]
+    ma_pts = []
+    for i in range(len(candles)):
+        win = closes[max(0, i - 9):i + 1]
+        v = sum(win) / len(win)
+        ma_pts.append((30 + i * 45, 220 - v * 14))
     parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in ma_pts)}" fill="none" stroke="{MA10}" stroke-width="1.5"/>')
-    # 回调到MA10 (低吸点)
-    parts.append(f'<circle cx="210" cy="{220-10.9*14:.0f}" r="5" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
+    # 回调到MA10 (低吸点: 第5根低点回踩均线获支撑)
+    low_x, low_y = ma_pts[4]
+    parts.append(f'<circle cx="{low_x}" cy="{low_y:.1f}" r="5" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
     parts.append(_text(220, 85, "回调到MA10", 9, HIGHLIGHT))
     parts.append(_text(220, 98, "→ 低吸买入", 9, BULL))
-    # 支撑标注
-    parts.append(f'<line x1="165" y1="{220-10.9*14:.0f}" x2="390" y2="{220-10.9*14:.0f}" stroke="{HIGHLIGHT}" stroke-width="0.6" stroke-dasharray="3,2"/>')
-    parts.append(_text(395, 85, "MA10支撑", 9, HIGHLIGHT))
     # 图例
     parts.append(f'<line x1="380" y1="15" x2="400" y2="15" stroke="{MA10}" stroke-width="2"/>')
     parts.append(_text(405, 18, "MA10", 9, MA10))
@@ -1287,28 +1342,32 @@ def svg_breakthrough() -> str:
     """突破战法: 突破平台/前高。"""
     w, h = 500, 240
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # 横盘K线
-    candles = [(10,10.2,10.3,9.9),(10.1,10,10.4,9.8),(10,10.3,10.5,9.9),
-               (10.2,10,10.4,9.8),(10.1,10.2,10.3,9.9),(10,10.1,10.4,9.8),
-               (10.2,10.3,10.5,10),(10.3,10.5,10.6,10.2),(10.4,10.8,11,10.3),
-               (10.7,11.2,11.4,10.6),(11.1,11.5,11.6,11)]
-    parts.append(_candles_series(candles, 30, 40, 16, 210, 5))
-    # 平台压力线
-    parts.append(f'<line x1="10" y1="{210-10.5*16:.0f}" x2="300" y2="{210-10.5*16:.0f}" stroke="{ARROW_RED}" stroke-width="1" stroke-dasharray="4,2"/>')
-    parts.append(_label_box(150, 210-10.5*16, "平台压力", ARROW_RED))
-    # 突破点
-    parts.append(f'<circle cx="310" cy="{210-10.8*16:.0f}" r="5" fill="{BULL}" stroke="#FFF" stroke-width="1"/>')
-    parts.append(_text(320, 25, "放量突破!", 10, BULL))
+    # 横盘K线: 8根平台震荡(高点反复触及10.5压力) + 3根放量突破
+    candles = [(10.0,10.25,10.45,9.85),(10.2,10.0,10.35,9.9),(10.05,10.45,10.5,10.0),
+               (10.4,10.05,10.45,9.95),(10.1,10.35,10.5,10.05),(10.3,10.1,10.4,10.0),
+               (10.15,10.45,10.5,10.1),(10.4,10.25,10.5,10.15),(10.35,10.8,10.9,10.3),
+               (10.75,11.2,11.3,10.7),(11.15,11.5,11.6,11.05)]
+    sc, by = 45, 547
+    parts.append(_candles_series(candles, 30, 40, sc, by, 5))
+    # 平台压力线 (10.5, 平台期高点反复触及)
+    py = by - 10.5 * sc
+    parts.append(f'<line x1="10" y1="{py:.0f}" x2="300" y2="{py:.0f}" stroke="{ARROW_RED}" stroke-width="1" stroke-dasharray="4,2"/>')
+    parts.append(_label_box(95, py - 12, "平台压力", ARROW_RED))
+    # 突破点: 第9根放量阳线收盘10.8首次站上压力位
+    bx = 30 + 8 * 40
+    by_close = by - 10.8 * sc
+    parts.append(f'<circle cx="{bx}" cy="{by_close:.0f}" r="5" fill="{BULL}" stroke="#FFF" stroke-width="1"/>')
+    parts.append(_text(350, 18, "放量突破!", 10, BULL, "middle"))
     # 突破后上涨
-    parts.append(f'<path d="M 310 45 L 380 20" stroke="{BULL}" stroke-width="1.5" fill="none" marker-end="url(#arrBT)"/>')
+    parts.append(f'<path d="M {bx+8} 54 L 400 26" stroke="{BULL}" stroke-width="1.5" fill="none" marker-end="url(#arrBT)"/>')
     parts.append(f'<defs><marker id="arrBT" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="{BULL}"/></marker></defs>')
-    # 量能柱 (突破日放量)
-    vols = [6, 5, 7, 5, 6, 5, 8, 10, 20, 25, 22]
+    # 量能柱 (突破日放量: 第9根成交量最大)
+    vols = [6, 5, 7, 5, 6, 5, 8, 9, 25, 20, 18]
     for i, v in enumerate(vols):
         x = 25 + i * 40
         color = BULL if v > 15 else NEUTRAL
         parts.append(f'<rect x="{x}" y="{235-v}" width="10" height="{v}" fill="{color}" opacity="0.6"/>')
-    parts.append(_text(345, 220, "放量", 9, BULL, "middle"))
+    parts.append(_text(345, 205, "放量", 9, BULL, "middle"))
     parts.append(_svg_close())
     return "".join(parts)
 
@@ -1317,29 +1376,48 @@ def svg_macd_divergence() -> str:
     """MACD底背离: 价格新低但MACD不新低。"""
     w, h = 500, 280
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # 上半: 价格K线 (创新低)
+    # 上半: 价格K线 (创新低) — 12根暖机K线(不绘制) + 11根可见K线
     parts.append(_text(250, 15, "价格 (创新低)", 10, TEXT, "middle"))
-    candles = [(10.5,10.2,10.6,10),(10.3,10.5,10.7,10.2),(10.4,10,10.5,9.8),
-               (10.1,9.5,10.2,9.3),(9.6,10,10.1,9.4),(9.8,9.2,10,9),
-               (9.3,8.8,9.5,8.6)]
-    parts.append(_candles_series(candles, 30, 60, 12, 150, 5))
-    # 价格低点标注 (第一低点=第4根 x=210 low 9.3; 第二低点=末根 x=390 low 8.6 更低)
-    parts.append(f'<circle cx="210" cy="{150-9.3*12:.0f}" r="3" fill="{BEAR}"/>')
-    parts.append(f'<circle cx="390" cy="{150-8.6*12:.0f}" r="3" fill="{BEAR}"/>')
-    parts.append(f'<line x1="210" y1="{150-9.3*12:.0f}" x2="390" y2="{150-8.6*12:.0f}" stroke="{BEAR}" stroke-width="1" stroke-dasharray="3,2"/>')
-    parts.append(_text(200, 115, "价格创新低", 9, BEAR, "middle"))
+    warm = [10.6,10.55,10.62,10.58,10.65,10.6,10.55,10.62,10.58,10.6,10.55,10.62]
+    vis_closes = [10.5,10.15,9.75,9.45,9.3,9.5,9.85,10.1,10.3,9.8,9.2]
+    candles = [(10.55,10.5,10.6,10.45),(10.2,10.15,10.25,10.1),(9.8,9.75,9.85,9.7),
+               (9.5,9.45,9.55,9.4),(9.35,9.3,9.4,9.25),   # 低点1: 收9.3/低9.25
+               (9.35,9.5,9.55,9.3),(9.55,9.85,9.9,9.5),(9.9,10.1,10.15,9.85),
+               (10.15,10.3,10.35,10.1),(10.1,9.8,10.15,9.75),(9.75,9.2,9.8,9.15)]  # 低点2: 收9.2/低9.15 (新低)
+    sc, by = 70, 770
+    parts.append(_candles_series(candles, 45, 38, sc, by, 5))
+    n_vis = len(candles)
+    xs = [45 + i * 38 for i in range(n_vis)]
+    # 价格低点标注 (i4 低点1 → i10 低点2, 价格更低)
+    low1_x, low2_x = xs[4], xs[10]
+    low1_y, low2_y = by - 9.25 * sc, by - 9.15 * sc
+    parts.append(f'<circle cx="{low1_x}" cy="{low1_y:.0f}" r="3" fill="{BEAR}"/>')
+    parts.append(f'<circle cx="{low2_x}" cy="{low2_y:.0f}" r="3" fill="{BEAR}"/>')
+    parts.append(f'<line x1="{low1_x}" y1="{low1_y:.0f}" x2="{low2_x}" y2="{low2_y:.0f}" stroke="{BEAR}" stroke-width="1" stroke-dasharray="3,2"/>')
+    parts.append(_text(240, 145, "价格创新低", 9, BEAR, "middle"))
 
-    # 下半: MACD (不创新低)
-    parts.append(f'<line x1="0" y1="220" x2="{w}" y2="220" stroke="{NEUTRAL}" stroke-width="0.5"/>')
-    parts.append(_text(250, 170, "MACD (未创新低)", 10, TEXT, "middle"))
-    # DIF线 (两波下探与价格低点 x 对齐: x=210 谷 213 → x=390 谷 207, 第二谷更高)
-    dif_pts = [(30,208),(90,203),(150,198),(210,213),(270,200),(330,197),(390,207)]
-    parts.append(f'<polyline points="{" ".join(f"{x},{y}" for x,y in dif_pts)}" fill="none" stroke="{MA10}" stroke-width="1.5"/>')
-    # 低点
-    parts.append(f'<circle cx="210" cy="213" r="3" fill="{HIGHLIGHT}"/>')
-    parts.append(f'<circle cx="390" cy="207" r="3" fill="{HIGHLIGHT}"/>')
-    parts.append(f'<line x1="210" y1="213" x2="390" y2="207" stroke="{BULL}" stroke-width="1" stroke-dasharray="3,2"/>')
-    parts.append(_text(240, 195, "MACD未创新低", 9, BULL, "middle"))
+    # 下半: MACD DIF (运行时由收盘价计算, 未创新低)
+    parts.append(f'<line x1="0" y1="200" x2="{w}" y2="200" stroke="{NEUTRAL}" stroke-width="0.5"/>')
+    parts.append(_text(10, 197, "0", 8, TEXT_LIGHT))
+    parts.append(_text(250, 172, "MACD (未创新低)", 10, TEXT, "middle"))
+    closes_all = warm + vis_closes
+    e12 = e26 = closes_all[0]
+    difs = []
+    for p in closes_all:
+        e12 += (p - e12) * 2 / 13
+        e26 += (p - e26) * 2 / 27
+        difs.append(e12 - e26)
+    dif_vis = difs[len(warm):]
+    kk = 40 / max(abs(v) for v in dif_vis)
+    dif_pts = [(xs[i], 200 - dif_vis[i] * kk) for i in range(n_vis)]
+    parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in dif_pts)}" fill="none" stroke="{MA10}" stroke-width="1.5"/>')
+    # DIF 谷值: 第一波谷在 i5 (价格低点后一根, EMA滞后), 第二波谷在 i10 (末根) — 谷值抬高
+    g1_x, g2_x = xs[5], xs[10]
+    g1_y, g2_y = 200 - dif_vis[5] * kk, 200 - dif_vis[10] * kk
+    parts.append(f'<circle cx="{g1_x}" cy="{g1_y:.1f}" r="3" fill="{HIGHLIGHT}"/>')
+    parts.append(f'<circle cx="{g2_x}" cy="{g2_y:.1f}" r="3" fill="{HIGHLIGHT}"/>')
+    parts.append(f'<line x1="{g1_x}" y1="{g1_y:.1f}" x2="{g2_x}" y2="{g2_y:.1f}" stroke="{BULL}" stroke-width="1" stroke-dasharray="3,2"/>')
+    parts.append(_text(280, 258, "MACD未创新低", 9, BULL, "middle"))
     # 背离标注
     parts.append(f'<rect x="350" y="250" width="140" height="20" fill="rgba(199,64,64,0.1)" stroke="{BULL}" stroke-width="0.5" rx="3"/>')
     parts.append(_text(420, 264, "底背离 → 见底信号", 10, BULL, "middle"))
@@ -1373,9 +1451,9 @@ def svg_grid_trading() -> str:
         parts.append(f'<circle cx="{x}" cy="{y}" r="4" fill="{BEAR}"/>')
         parts.append(_text(x, y-10, "卖", 8, BEAR, "middle"))
     # 区间标注
-    parts.append(f'<line x1="470" y1="240-5*35" x2="480" y2="240-5*35" stroke="{NEUTRAL}" stroke-width="1"/>')
+    parts.append(f'<line x1="470" y1="{240-5*35}" x2="480" y2="{240-5*35}" stroke="{NEUTRAL}" stroke-width="1"/>')
     parts.append(_text(485, 240-5*35+3, "上", 8, TEXT_LIGHT))
-    parts.append(f'<line x1="470" y1="240-0*35" x2="480" y2="240-0*35" stroke="{NEUTRAL}" stroke-width="1"/>')
+    parts.append(f'<line x1="470" y1="{240-0*35}" x2="480" y2="{240-0*35}" stroke="{NEUTRAL}" stroke-width="1"/>')
     parts.append(_text(485, 240-0*35+3, "下", 8, TEXT_LIGHT))
     parts.append(_svg_close())
     return "".join(parts)
@@ -1518,26 +1596,27 @@ def svg_support_resistance() -> str:
     """支撑位/压力位: 角色转换。"""
     w, h = 500, 260
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # K线序列: 测试压力→突破→回踩(变支撑)
+    # K线序列: 测试压力→突破→回踩(下影刺入但收盘守住10.6, 角色转换成立)→续涨
     candles = [
-        (10,10.2,10.5,9.9),(10.1,10,10.3,9.8),(10,10.4,10.6,9.9),
-        (10.3,10.1,10.5,9.9),(10.2,10.5,10.7,10),(10.4,10.2,10.6,10),
-        (10.3,10.8,11,10.2),  # 突破
-        (10.7,10.5,10.9,10.3),(10.4,10.7,10.8,10.2),  # 回踩
-        (10.6,11,11.1,10.5),(10.9,11.3,11.4,10.8)
+        (10.0,10.2,10.5,9.9),(10.15,9.95,10.3,9.85),(10.0,10.4,10.6,9.95),
+        (10.3,10.1,10.5,9.95),(10.2,10.5,10.7,10.0),(10.45,10.25,10.6,10.1),
+        (10.3,10.8,11.0,10.2),  # 突破: 收盘10.8站上10.6
+        (10.8,10.65,10.85,10.5),  # 回踩: 低点10.5刺入, 收盘10.65未破支撑
+        (10.6,10.9,11.0,10.55),(10.9,11.2,11.3,10.8)
     ]
-    parts.append(_candles_series(candles, 30, 40, 14, 230, 5))
-    # 压力→支撑线
-    sr_y = 230 - 10.6 * 14
+    sc, by = 25, 312.5
+    parts.append(_candles_series(candles, 30, 40, sc, by, 5))
+    # 压力→支撑线 (10.6)
+    sr_y = by - 10.6 * sc
     parts.append(f'<line x1="10" y1="{sr_y:.0f}" x2="270" y2="{sr_y:.0f}" stroke="{ARROW_RED}" stroke-width="1" stroke-dasharray="4,2"/>')
-    parts.append(_label_box(150, sr_y, "压力位", ARROW_RED, 8))
+    parts.append(_label_box(140, sr_y - 11, "压力位", ARROW_RED, 8))
     parts.append(f'<line x1="270" y1="{sr_y:.0f}" x2="470" y2="{sr_y:.0f}" stroke="{BULL}" stroke-width="1" stroke-dasharray="4,2"/>')
-    parts.append(_label_box(420, sr_y, "支撑位", BULL, 8))
+    parts.append(_label_box(430, sr_y, "支撑位", BULL, 8))
     # 突破点
     parts.append(f'<circle cx="270" cy="{sr_y:.0f}" r="5" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
     parts.append(_text(275, sr_y - 15, "突破后角色转换", 9, HIGHLIGHT))
     # 箭头
-    parts.append(f'<path d="M 250 {sr_y+5} L 290 {sr_y+5}" stroke="{HIGHLIGHT}" stroke-width="1.5" fill="none" marker-end="url(#arrSR)"/>')
+    parts.append(f'<path d="M 250 {sr_y+12:.0f} L 290 {sr_y+12:.0f}" stroke="{HIGHLIGHT}" stroke-width="1.5" fill="none" marker-end="url(#arrSR)"/>')
     parts.append(f'<defs><marker id="arrSR" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="{HIGHLIGHT}"/></marker></defs>')
     parts.append(_svg_close())
     return "".join(parts)
@@ -1556,33 +1635,30 @@ def svg_gap_types() -> str:
     for idx, (row, name, color, desc) in enumerate(types):
         y_base = 50 + row * 55
         parts.append(_text(10, y_base - 5, name, 9, color))
-        # 两根K线 + 缺口 (scale=4, base_y=y_base+45 保证K线在行内)
+        # 两根K线 + 缺口: 小价差大scale, 让缺口(0.5%~2.5%)清晰可辨
         x1 = 120
         x2 = 170
-        sc = 4
-        by = y_base + 45
-        if row == 0:  # 普通: 小K线, 小缺口
-            parts.append(_candle(x1, 10, 10.1, 10.2, 9.9, sc, by, 5))
-            parts.append(_candle(x2, 10.2, 10.3, 10.4, 10.1, sc, by, 5))
-            gap_y1 = by - 10.1 * sc
-            gap_y2 = by - 10.2 * sc
-        elif row == 1:  # 突破: 大阳线跳空
-            parts.append(_candle(x1, 10, 10.2, 10.3, 9.9, sc, by, 5))
-            parts.append(_candle(x2, 10.8, 11.2, 11.3, 10.7, sc, by, 6))
-            gap_y1 = by - 10.3 * sc
-            gap_y2 = by - 10.8 * sc
-        elif row == 2:  # 中继: 上涨中跳空
-            parts.append(_candle(x1, 11, 11.2, 11.3, 10.9, sc, by, 5))
-            parts.append(_candle(x2, 11.5, 11.8, 11.9, 11.4, sc, by, 6))
-            gap_y1 = by - 11.3 * sc
-            gap_y2 = by - 11.5 * sc
-        else:  # 衰竭: 高位跳空后收阴
-            parts.append(_candle(x1, 12, 12.3, 12.4, 11.9, sc, by, 5))
-            parts.append(_candle(x2, 12.5, 12.2, 12.6, 12.1, sc, by, 6))
-            gap_y1 = by - 12.4 * sc
-            gap_y2 = by - 12.5 * sc
-        # 缺口区域 (确保最小高度1px可见)
-        gap_h = max(abs(gap_y2 - gap_y1), 1)
+        sc = 70
+        if row == 0:  # 普通: 小K线, 小缺口(0.5%)
+            c1, c2 = (10.0, 10.05, 10.10, 9.95), (10.18, 10.22, 10.25, 10.15)
+            w1 = w2 = 5
+        elif row == 1:  # 突破: 长阳跳空(2.5%)
+            c1, c2 = (10.0, 10.05, 10.10, 9.95), (10.35, 10.50, 10.55, 10.30)
+            w1, w2 = 5, 6
+        elif row == 2:  # 中继: 上涨中途跳空(1.5%)
+            c1, c2 = (10.20, 10.30, 10.35, 10.15), (10.50, 10.65, 10.70, 10.45)
+            w1, w2 = 5, 6
+        else:  # 衰竭: 高位跳空(2.5%)后收阴
+            c1, c2 = (10.35, 10.45, 10.50, 10.30), (10.75, 10.60, 10.80, 10.60)
+            w1, w2 = 5, 6
+        max_high = max(c1[2], c2[2])
+        by = y_base + 5 + max_high * sc  # 该行最高点固定在 y_base+5
+        parts.append(_candle(x1, *c1, sc, by, w1))
+        parts.append(_candle(x2, *c2, sc, by, w2))
+        # 缺口区域 = 前K最高价 与 后K最低价 之间的空档
+        gap_y1 = by - c1[2] * sc
+        gap_y2 = by - c2[3] * sc
+        gap_h = abs(gap_y2 - gap_y1)
         parts.append(f'<rect x="{x1+3}" y="{min(gap_y1,gap_y2):.0f}" width="{x2-x1-6}" height="{gap_h:.0f}" fill="{color}" opacity="0.2"/>')
         parts.append(_text(200, y_base + 10, desc, 9, TEXT_LIGHT))
     parts.append(_svg_close())
@@ -1600,10 +1676,10 @@ def svg_locked_in() -> str:
         (9.6,9.2,9.8,9),(9.3,8.8,9.5,8.6)
     ]
     parts.append(_candles_series(candles, 30, 50, 14, 210, 5))
-    # 买入点
+    # 买入点: 第2根K线收盘10.8 (圆点精确落在该K线收盘价上)
     buy_y = 210 - 10.8 * 14
-    parts.append(f'<circle cx="130" cy="{buy_y:.0f}" r="5" fill="{ARROW}"/>')
-    parts.append(_text(140, buy_y - 8, "买入 10.8", 9, ARROW))
+    parts.append(f'<circle cx="80" cy="{buy_y:.0f}" r="5" fill="{ARROW}"/>')
+    parts.append(_text(90, 48, "买入 10.8", 9, ARROW))
     # 套牢区间 (buy_y < current_y in screen coords, so rect goes from buy_y to current_y)
     current_y = 210 - 8.8 * 14
     parts.append(f'<rect x="20" y="{buy_y:.0f}" width="440" height="{current_y-buy_y:.0f}" fill="rgba(239,68,68,0.06)"/>')
@@ -1647,27 +1723,35 @@ def svg_leader_stock() -> str:
 
 
 def svg_bias() -> str:
-    """乖离率: 价格偏离均线。"""
+    """乖离率: 价格偏离均线 (MA由收盘价真实计算)。"""
     w, h = 500, 240
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # K线
-    candles = [(10,10.3,10.4,9.9),(10.2,10.6,10.7,10.1),(10.5,11,11.1,10.4),
-               (10.8,11.4,11.5,10.7),(11.2,11.8,12,11.1),(11.6,12.2,12.3,11.5)]
-    parts.append(_candles_series(candles, 30, 65, 12, 220, 5))
-    # MA20 线
-    ma_y = 220 - 10.5 * 12
-    parts.append(f'<line x1="20" y1="{ma_y:.0f}" x2="460" y2="{ma_y:.0f}" stroke="{MA5}" stroke-width="1.5" stroke-dasharray="4,2"/>')
+    # K线: 加速上涨, 价格越来越快地偏离均线
+    candles = [(10.2,10.3,10.4,10.1),(10.3,10.5,10.6,10.2),(10.5,10.7,10.8,10.4),
+               (10.7,11.0,11.1,10.6),(11.0,11.3,11.4,10.9),(11.3,11.6,11.7,11.2),
+               (11.6,11.9,12.0,11.5),(11.9,12.2,12.3,11.8)]
+    closes = [c[1] for c in candles]
+    parts.append(_candles_series(candles, 30, 56, 40, 532, 5))
+    # MA20 线 — 累计均值近似暖机 (样本不足20根), 随涨势缓慢上移
+    ma_pts = []
+    for i in range(len(candles)):
+        v = sum(closes[:i + 1]) / (i + 1)
+        ma_pts.append((30 + i * 56, 532 - v * 40))
+    parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in ma_pts)}" fill="none" stroke="{MA5}" stroke-width="1.5" stroke-dasharray="4,2"/>')
+    ma_last = sum(closes) / len(closes)
+    ma_y = 532 - ma_last * 40
     parts.append(_label_box(420, ma_y, "MA20", MA5, 8))
     # 价格当前位置
-    current_y = 220 - 12.2 * 12
+    current_y = 532 - 12.2 * 40
     parts.append(f'<line x1="350" y1="{current_y:.0f}" x2="460" y2="{current_y:.0f}" stroke="{BULL}" stroke-width="0.8" stroke-dasharray="3,2"/>')
     parts.append(_label_box(420, current_y, "现价 12.2", BULL, 8))
     # 乖离距离标注 (文字放垂直线左侧, 避开右侧"现价"标签框)
     parts.append(f'<line x1="430" y1="{current_y:.0f}" x2="430" y2="{ma_y:.0f}" stroke="{HIGHLIGHT}" stroke-width="1.5"/>')
-    parts.append(_text(400, (current_y + ma_y) / 2, "乖离", 9, HIGHLIGHT, "end"))
-    # 计算公式
+    parts.append(_text(424, (current_y + ma_y) / 2 + 8, "乖离", 9, HIGHLIGHT, "end"))
+    # 计算公式 (MA 取图中真实计算值)
+    bias_pct = (12.2 - ma_last) / ma_last * 100
     parts.append(f'<rect x="100" y="180" width="300" height="22" fill="rgba(59,130,246,0.1)" stroke="{ARROW}" stroke-width="0.5" rx="3"/>')
-    parts.append(_text(250, 195, "BIAS = (12.2 - 10.5) / 10.5 × 100% = +16.2%", 10, ARROW, "middle"))
+    parts.append(_text(250, 195, f"BIAS = (12.2 - {ma_last:.2f}) / {ma_last:.2f} × 100% = +{bias_pct:.1f}%", 10, ARROW, "middle"))
     # 超买标注
     parts.append(f'<rect x="100" y="150" width="300" height="22" fill="rgba(245,158,11,0.1)" stroke="{HIGHLIGHT}" stroke-width="0.5" rx="3"/>')
     parts.append(_text(250, 165, "乖离过大 → 回调风险高", 10, HIGHLIGHT, "middle"))
@@ -1801,7 +1885,7 @@ def svg_pmi() -> str:
     parts.append(f'<rect x="20" y="20" width="460" height="{y50-20}" fill="rgba(199,64,64,0.05)" />')
     parts.append(_text(40, 35, "扩张区 (>50)", 9, BULL))
     # 收缩区间 (<50) 阴影
-    parts.append(f'<rect x="20" y="{y50}" width="460" height="200-{y50}" fill="rgba(45,155,101,0.05)" />')
+    parts.append(f'<rect x="20" y="{y50}" width="460" height="{200-y50}" fill="rgba(45,155,101,0.05)" />')
     parts.append(_text(40, 220, "收缩区 (&lt;50)", 9, BEAR))
     # 数据点标注
     parts.append(f'<circle cx="230" cy="85" r="3" fill="{BULL}"/>')
@@ -2053,7 +2137,7 @@ def svg_dxy() -> str:
     # 强弱区间
     parts.append(f'<rect x="20" y="20" width="460" height="{y100-20}" fill="rgba(199,64,64,0.04)"/>')
     parts.append(_text(40, 35, "强势区 (>100)", 9, BULL))
-    parts.append(f'<rect x="20" y="{y100}" width="460" height="200-{y100}" fill="rgba(45,155,101,0.04)"/>')
+    parts.append(f'<rect x="20" y="{y100}" width="460" height="{200-y100}" fill="rgba(45,155,101,0.04)"/>')
     parts.append(_text(40, 215, "弱势区 (&lt;100)", 9, BEAR))
     # 关键点标注
     parts.append(f'<circle cx="350" cy="65" r="3" fill="{BULL}"/>')

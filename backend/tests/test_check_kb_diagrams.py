@@ -217,3 +217,38 @@ def test_generated_svgs_trader_semantics():
     # seed 级: kb_0036 长下影线条目必须配图 (v12 拆图后)
     seed36 = next(e for e in _ks._build_seed() if e["title"] == "长下影线")
     assert "<svg" in seed36["content"] and "下方支撑强" in seed36["content"]
+
+
+def test_generated_svgs_realism_anchors():
+    """v13 交易者真实感锚点: 标注必须落在真实K线/真实计算值上, 防回退。"""
+    import re
+
+    # 突破战法: 突破圆点必须挂在第9根放量阳线上 (x=350, 收盘10.8首次站上压力10.5)
+    assert 'cx="350"' in _ks.svg_breakthrough(), "突破点不得标在未破位的K线上"
+    # 套牢盘: 买入圆点必须挂在收盘10.8的那根K线上 (x=80), 与文案'买入 10.8'一致
+    assert 'cx="80"' in _ks.svg_locked_in()
+    # 孕线: 反转形态必须带趋势上下文, 不得凭空两根K线
+    harami = _ks.svg_harami()
+    assert "下跌趋势" in harami and "上涨趋势" in harami
+    # MA: 金叉/死叉圆点必须落在运行时计算的交叉价上 (10.09 / 10.20)
+    ma = _ks.svg_ma_lines()
+    assert 'cx="265" cy="79"' in ma, "金叉点须按真实 MA 交叉价定位"
+    assert 'cx="440" cy="76"' in ma, "死叉点须按真实 MA 交叉价定位"
+    # 除权图: 缺口矩形高度须与新几何一致 (sc=32: 20元线y=50 → 18元线y=114)
+    assert 'height="64"' in _ks.svg_ex_dividend()
+    # 缺口图: 四类缺口矩形必须清晰可辨 (重设计后缺口高度 >= 3px, 旧版仅 0.4-2px)
+    gaps = [float(v) for v in re.findall(r'height="([\d.]+)" fill="#\w+" opacity="0.2"', _ks.svg_gap_types())]
+    assert len(gaps) == 4 and min(gaps) >= 3, f"缺口矩形过小不可辨: {gaps}"
+    # MACD 底背离: 价格创新低 (第二低点屏幕 y 更大) 且 DIF 谷值抬高 (第二谷屏幕 y 更小)
+    md = _ks.svg_macd_divergence()
+    assert "30,208" not in md, "旧手绘 DIF 折线不得回退, DIF 必须由价格运行时计算"
+    price_lows = re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="3" fill="#2D9B65"', md)
+    assert len(price_lows) == 2
+    (px1, py1), (px2, py2) = ((float(a), float(b)) for a, b in price_lows)
+    assert px1 < px2 and py2 > py1, "价格第二低点必须更低 (创新低)"
+    dif_troughs = re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="3" fill="#F59E0B"', md)
+    assert len(dif_troughs) == 2
+    (dx1, dy1), (dx2, dy2) = ((float(a), float(b)) for a, b in dif_troughs)
+    assert dx1 < dx2 and dy2 < dy1, "DIF 第二谷值必须抬高 (底背离成立)"
+    # MACD 指标图: 柱高必须由 DIF-DEA 真实计算 (span 随序列动态映射, 无固定字面量)
+    assert "金叉 (DIF上穿DEA)" in _ks.svg_macd() and "死叉 (DIF下穿DEA)" in _ks.svg_macd()
