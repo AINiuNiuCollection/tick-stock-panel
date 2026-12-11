@@ -327,9 +327,9 @@ def svg_turnover_rate() -> str:
         parts.append(f'<rect x="{25+i*25:.0f}" y="195" width="10" height="3" fill="{NEUTRAL}" opacity="0.5"/>')
     parts.append(_text(80, 215, "低迷", 9, TEXT_LIGHT, "middle"))
 
-    # 中: 正常换手
+    # 中: 活跃换手 (正文表格: 1-3% 正常, 3-7% 活跃)
     parts.append(f'<rect x="210" y="8" width="60" height="12" fill="{DARK_BG}" opacity="0.9" rx="2"/>')
-    parts.append(_text(240, 17, "正常 (3-7%)", 9, ARROW, "middle"))
+    parts.append(_text(240, 17, "活跃 (3-7%)", 9, ARROW, "middle"))
     candles2 = [(10,10.5,10.6,9.9),(10.4,10.2,10.7,10.1),(10.2,10.6,10.8,10.1),(10.5,10.3,10.7,10.2)]
     parts.append(_candles_series(candles2, 190, 25, 15, 170, 4))
     for i in range(4):
@@ -391,38 +391,37 @@ def svg_ma_lines() -> str:
     """MA均线: 金叉/死叉示意。"""
     w, h = 500, 240
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # K线序列: 先下跌探底, 再反转上涨 (使 MA5 与 MA10 产生真实金叉)
+    # K线序列: 下跌探底 → 反转上涨 (金叉) → 冲高回落 (死叉), 使 MA5 与 MA10 产生真实交叉
     candles = [
         (10.7,10.5,10.8,10.4),(10.5,10.2,10.6,10.1),(10.2,9.8,10.3,9.7),
         (9.8,9.5,9.9,9.4),(9.5,9.4,9.6,9.2),(9.4,9.8,9.9,9.3),
         (9.8,10.3,10.4,9.7),(10.3,10.8,10.9,10.2),(10.8,11.3,11.4,10.7),
-        (11.3,11.8,11.9,11.2),
+        (11.3,11.8,11.9,11.2),(11.8,11.0,11.9,10.9),(11.0,10.0,11.1,9.9),
+        (10.0,9.0,10.1,8.9),(9.0,8.2,9.1,8.1),
     ]
-    parts.append(_candles_series(candles, 30, 40, 14, 200, 5))
-    # MA5 折线 (黄) — 收盘价 [10.5,10.2,9.8,9.5,9.4,9.8,10.3,10.8,11.3,11.8] 的5日均值
-    ma5_points = [None,None,None,None,(10.5+10.2+9.8+9.5+9.4)/5,
-                  (10.2+9.8+9.5+9.4+9.8)/5,(9.8+9.5+9.4+9.8+10.3)/5,
-                  (9.5+9.4+9.8+10.3+10.8)/5,(9.4+9.8+10.3+10.8+11.3)/5,
-                  (9.8+10.3+10.8+11.3+11.8)/5]
+    parts.append(_candles_series(candles, 22, 33, 14, 200, 4))
+    closes = [c[1] for c in candles]
+    # MA5 折线 (黄) — 收盘价5日均值
     ma5_pts = []
-    for i, v in enumerate(ma5_points):
-        if v is not None:
-            ma5_pts.append(f"{30+i*40:.0f},{200-v*14:.1f}")
-    if len(ma5_pts) >= 2:
-        parts.append(f'<polyline points="{" ".join(ma5_pts)}" fill="none" stroke="{MA5}" stroke-width="1.5" stroke-opacity="0.9"/>')
-    # MA10 折线 (蓝) — 用前10根K线收盘均值的趋势线
+    for i in range(4, len(candles)):
+        v = sum(closes[i-4:i+1]) / 5
+        ma5_pts.append(f"{22+i*33:.0f},{200-v*14:.1f}")
+    parts.append(f'<polyline points="{" ".join(ma5_pts)}" fill="none" stroke="{MA5}" stroke-width="1.5" stroke-opacity="0.9"/>')
+    # MA10 折线 (蓝) — 前9根用累计均值近似暖机, 之后为真10日均值
     ma10_pts = []
     for i in range(len(candles)):
         if i < 9:
-            # 前9根用已有K线的累计均值近似
-            s = sum(c[1] for c in candles[:i+1]) / (i + 1)
+            s = sum(closes[:i+1]) / (i + 1)
         else:
-            s = sum(c[1] for c in candles[i-9:i+1]) / 10
-        ma10_pts.append((30 + i * 40, 200 - s * 14))
+            s = sum(closes[i-9:i+1]) / 10
+        ma10_pts.append((22 + i * 33, 200 - s * 14))
     parts.append(f'<polyline points="{" ".join(f"{x},{y:.1f}" for x,y in ma10_pts)}" fill="none" stroke="{MA10}" stroke-width="1.5" stroke-opacity="0.9"/>')
-    # 金叉点: i=7 (MA5 9.96 < MA10 10.04) → i=8 (MA5 10.32 > MA10 10.18), 交叉于 x≈317
-    parts.append(f'<circle cx="317" cy="60" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
-    parts.append(_text(322, 78, "金叉 (MA5上穿MA10)", 9, HIGHLIGHT))
+    # 金叉: i=7 (MA5 9.96 < MA10 10.04) → i=8 (MA5 10.32 > MA10 10.18), 交叉于 x≈265
+    parts.append(f'<circle cx="265" cy="59" r="4" fill="{HIGHLIGHT}" stroke="#FFF" stroke-width="1"/>')
+    parts.append(_text(272, 78, "金叉 (MA5上穿MA10)", 9, HIGHLIGHT))
+    # 死叉: i=12 (MA5 10.62 > MA10 10.29) → i=13 (MA5 10.00 < MA10 10.16), 交叉于 x≈440
+    parts.append(f'<circle cx="440" cy="57" r="4" fill="{BEAR}" stroke="#FFF" stroke-width="1"/>')
+    parts.append(_text(470, 38, "死叉 (MA5下穿MA10)", 9, BEAR, "end"))
     # 图例 (放在左上角, 避开MA线)
     parts.append(f'<rect x="8" y="8" width="62" height="32" fill="{DARK_BG}" opacity="0.85" rx="3"/>')
     parts.append(f'<line x1="12" y1="18" x2="28" y2="18" stroke="{MA5}" stroke-width="2"/>')
@@ -986,29 +985,33 @@ def svg_harami() -> str:
 
 
 def svg_long_shadow() -> str:
-    """长上影线 / 长下影线。"""
-    w, h = 400, 280
+    """长上影线: 上方抛压沉重。"""
+    w, h = 280, 280
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # 长上影线 (左) — 标题放底部避免与K线重叠
-    parts.append(_text(80, 270, "长上影线", 10, BEAR, "middle"))
-    parts.append(_candle(80, 10, 10.1, 11, 9.9, 22, 260, 7))
-    parts.append(f'<line x1="100" y1="22" x2="120" y2="22" stroke="{BEAR}" stroke-width="1"/>')
-    parts.append(_text(125, 25, "上影线长", 9, BEAR))
-    parts.append(f'<line x1="100" y1="39" x2="120" y2="39" stroke="{TEXT}" stroke-width="1"/>')
-    parts.append(_text(125, 42, "小实体", 9, TEXT))
-    parts.append(_text(80, 250, "上方抛压重", 9, BEAR, "middle"))
+    # 小实体居下, 上影线远长于实体与下影线 — 标题放底部避免与K线重叠
+    parts.append(_text(110, 270, "长上影线", 10, BEAR, "middle"))
+    parts.append(_candle(110, 10, 10.1, 11, 9.9, 22, 260, 7))
+    parts.append(f'<line x1="130" y1="22" x2="150" y2="22" stroke="{BEAR}" stroke-width="1"/>')
+    parts.append(_text(155, 25, "上影线长", 9, BEAR))
+    parts.append(f'<line x1="130" y1="39" x2="150" y2="39" stroke="{TEXT}" stroke-width="1"/>')
+    parts.append(_text(155, 42, "小实体", 9, TEXT))
+    parts.append(_text(110, 250, "上方抛压重", 9, BEAR, "middle"))
+    parts.append(_svg_close())
+    return "".join(parts)
 
-    # 分隔
-    parts.append(f'<line x1="200" y1="10" x2="200" y2="275" stroke="{BORDER}" stroke-width="0.5"/>')
 
-    # 长下影线 (右)
-    parts.append(_text(320, 18, "长下影线", 10, BULL, "middle"))
-    parts.append(_candle(320, 10, 10.1, 10.2, 9.1, 22, 260, 7))
-    parts.append(f'<line x1="340" y1="39" x2="352" y2="39" stroke="{TEXT}" stroke-width="1"/>')
-    parts.append(_text(357, 42, "小实体", 9, TEXT))
-    parts.append(f'<line x1="340" y1="58" x2="352" y2="58" stroke="{BULL}" stroke-width="1"/>')
-    parts.append(_text(357, 61, "下影线长", 9, BULL))
-    parts.append(_text(320, 250, "下方支撑强", 9, BULL, "middle"))
+def svg_long_shadow_lower() -> str:
+    """长下影线: 下方支撑较强。"""
+    w, h = 280, 280
+    parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
+    # 小实体居上, 下影线远长于实体与上影线 — 标题放顶部
+    parts.append(_text(150, 18, "长下影线", 10, BULL, "middle"))
+    parts.append(_candle(150, 10, 10.1, 10.2, 9.1, 22, 260, 7))
+    parts.append(f'<line x1="170" y1="39" x2="182" y2="39" stroke="{TEXT}" stroke-width="1"/>')
+    parts.append(_text(187, 42, "小实体", 9, TEXT))
+    parts.append(f'<line x1="170" y1="58" x2="182" y2="58" stroke="{BULL}" stroke-width="1"/>')
+    parts.append(_text(187, 61, "下影线长", 9, BULL))
+    parts.append(_text(150, 250, "下方支撑强", 9, BULL, "middle"))
     parts.append(_svg_close())
     return "".join(parts)
 
@@ -2074,7 +2077,7 @@ def svg_vix() -> str:
     # 阈值线 (对齐Y轴刻度: 30@y=120, 15@y=175 → 20 在两刻度间插值 y≈157)
     y20, y30 = 157, 120
     parts.append(f'<line x1="20" y1="{y20}" x2="480" y2="{y20}" stroke="{NEUTRAL}" stroke-width="0.6" stroke-dasharray="3,2"/>')
-    parts.append(_text(25, y20 - 3, "20 正常偏高", 8, NEUTRAL))
+    parts.append(_text(25, y20 - 3, "20 波动加大", 8, NEUTRAL))
     parts.append(f'<line x1="20" y1="{y30}" x2="480" y2="{y30}" stroke="{ARROW_RED}" stroke-width="0.8" stroke-dasharray="4,3"/>')
     parts.append(_text(475, y30 - 3, "30 恐慌", 8, ARROW_RED, "end"))
     # VIX 曲线: 长期低位 → 突然飙升
@@ -2201,36 +2204,40 @@ def svg_initial_claims() -> str:
     """初请失业金人数: 高频劳动力市场指标。"""
     w, h = 500, 240
     parts = [_svg_open(w, h), _grid_lines(w, h, 4)]
-    # 正常水平线
-    y_normal = 160
+    # 阈值线 (单位: 万; 柱刻度 y = 220 - v/70*150 → 25万→y=166, 50万→y=113)
+    y_normal = 166
     parts.append(f'<line x1="20" y1="{y_normal}" x2="480" y2="{y_normal}" stroke="{NEUTRAL}" stroke-width="0.6" stroke-dasharray="3,2"/>')
     parts.append(_text(475, y_normal - 3, "25万 正常", 8, NEUTRAL, "end"))
-    # 危机阈值线
-    y_crisis = 80
+    y_crisis = 113
     parts.append(f'<line x1="20" y1="{y_crisis}" x2="480" y2="{y_crisis}" stroke="{ARROW_RED}" stroke-width="0.8" stroke-dasharray="4,3"/>')
     parts.append(_text(475, y_crisis - 3, "50万 危机", 8, ARROW_RED, "end"))
-    # 初请人数柱状图
-    data = [220,230,210,225,240,260,350,680,520,380,280,250]
+    # 初请人数柱状图 (单位: 万; 2020.3 真实峰值 686 万远超轴上限, 峰值柱作轴截断示意)
+    data = [22, 23, 21, 22.5, 24, 26, 35, 68.6, 52, 38, 28, 25]
     bar_w = 32
     gap = 6
     x0 = 30
-    max_val = 700
+    max_val = 70
     max_h = 150
     base_y = 220
     for i, val in enumerate(data):
         x = x0 + i * (bar_w + gap)
         bh = val / max_val * max_h
-        color = ARROW_RED if val > 400 else (HIGHLIGHT if val > 300 else BULL)
+        color = ARROW_RED if val > 40 else (HIGHLIGHT if val > 30 else BULL)
         parts.append(f'<rect x="{x}" y="{base_y - bh:.0f}" width="{bar_w}" height="{bh:.0f}" fill="{color}" opacity="0.7" rx="2"/>')
-        if val > 400:
-            parts.append(_text(x + bar_w/2, base_y - bh - 5, f"{val}K", 7, ARROW_RED, "middle"))
+        if val > 65:
+            # 峰值: 柱顶两道斜切口表示轴截断, 真实值见标注
+            parts.append(f'<line x1="{x-3}" y1="97" x2="{x+bar_w+3}" y2="87" stroke="{DARK_BG}" stroke-width="3"/>')
+            parts.append(f'<line x1="{x-3}" y1="105" x2="{x+bar_w+3}" y2="95" stroke="{DARK_BG}" stroke-width="3"/>')
+            parts.append(_text(x + bar_w/2, base_y - bh - 12, "686万 (2020.3, 示意)", 7, ARROW_RED, "middle"))
+        elif val > 40:
+            parts.append(_text(x + bar_w/2, base_y - bh - 5, f"{val:g}万", 7, ARROW_RED, "middle"))
     # 周标注
     for i in range(0, len(data), 3):
         x = x0 + i * (bar_w + gap) + bar_w / 2
         parts.append(_text(x, 235, f"W{i+1}", 7, TEXT_LIGHT, "middle"))
-    # Y轴
-    parts.append(_text(22, 45, "700K", 8, TEXT_LIGHT, "end"))
-    parts.append(_text(22, 120, "350K", 8, TEXT_LIGHT, "end"))
+    # Y轴 (对齐柱刻度: 70万→y=70, 35万→y=145)
+    parts.append(_text(22, 70, "70万", 8, TEXT_LIGHT, "end"))
+    parts.append(_text(22, 145, "35万", 8, TEXT_LIGHT, "end"))
     parts.append(_text(22, 220, "0", 8, TEXT_LIGHT, "end"))
     parts.append(_text(250, 14, "初请失业金人数 (周度)", 11, TEXT, "middle"))
     parts.append(_svg_close())

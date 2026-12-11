@@ -21,6 +21,7 @@ from app.services.knowledge_svgs import (
     svg_volume_ratio, svg_atr, svg_ema_vs_sma, svg_sar,
     svg_hammer, svg_hanging_man, svg_engulfing, svg_doji, svg_morning_star,
     svg_evening_star, svg_three_crows, svg_three_soldiers, svg_harami, svg_long_shadow,
+    svg_long_shadow_lower,
     svg_shooting_star, svg_duo_fang_pao, svg_kong_fang_pao, svg_top_fractal,
     svg_bottom_fractal, svg_piercing_line, svg_dark_cloud, svg_two_crows,
     svg_zhangting_board, svg_low_buy, svg_breakthrough, svg_macd_divergence,
@@ -59,7 +60,8 @@ class KnowledgeStore:
     # 种子数据版本 — 升级后已有 knowledge.json 会自动重建
     # v10: 知识库 ASCII 图形重制为 SVG (六阶图/爬楼图/决策链路4图/十三篇总览/决策闭环)
     # v11: 全量 74 个生成 SVG 修复（文本越界/交叠 + 金叉死叉方向/K线形态几何/宏观曲线语义）
-    _SEED_VERSION = 11
+    # v12: 图文语义一致性修复（换手率区间标签/长上下影线拆图配 kb_0036/初请失业金单位与阈值线/VIX 措辞/MA 补死叉）
+    _SEED_VERSION = 12
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -351,7 +353,8 @@ def _build_seed() -> list[dict]:
 
     add("patterns", "长下影线", "下方支撑较强的K线形态",
         "## 长下影线\n\nK线实体较小位于上部，下影线长度远大于实体和上影线。\n\n## 含义\n\n- 盘中曾大幅下跌但被买盘拉回\n- 下方支撑较强\n- 下跌受阻信号\n\n## 位置判断\n\n| 位置 | 含义 |\n|------|------|\n| 下跌末期 | 见底信号 |\n| 盘整区下沿 | 支撑有效 |\n| 上涨中途 | 洗盘完成 |\n\n> 长下影线若配合大量，说明有资金在低位承接。",
-        ["下影线", "支撑"])
+        ["下影线", "支撑"],
+        svg=svg_long_shadow_lower())
 
     add("patterns", "射击之星", "顶部反转K线形态，长上影线小实体",
         "## 射击之星 (Shooting Star)\n\n出现在上涨趋势末端的单根K线反转形态，与锤子线形态相同但位置相反。\n\n## 识别条件\n\n1. 处于上涨趋势中\n2. 实体较小，位于K线上部\n3. 上影线长度 ≥ 实体2倍\n4. 下影线极短或没有\n5. 次日确认：收阴线\n\n## 含义\n\n- 盘中多方曾大幅上攻但被空方打回\n- 上方抛压沉重，多头力量衰竭\n- 是见顶反转的预警信号\n\n> 射击之星与倒锤子线形态相同，但射击之星特指上涨趋势末端出现。需次日阴线确认。",

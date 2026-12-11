@@ -176,7 +176,7 @@ def test_real_kb_diagrams_all_clean():
 def test_generated_svg_functions_all_clean():
     """全量守卫: knowledge_store 暴露的全部 svg_* 生成函数 0 问题 (越界/重叠/不良构)。"""
     names = sorted(n for n in dir(_ks) if n.startswith("svg_"))
-    assert len(names) >= 74, f"生成 SVG 数量异常: {len(names)}"
+    assert len(names) >= 75, f"生成 SVG 数量异常: {len(names)}"
     for n in names:
         issues = check_svg_blocks(getattr(_ks, n)())
         assert issues == [], f"{n}: {issues}"
@@ -193,6 +193,7 @@ def test_generated_svgs_trader_semantics():
     assert "金叉 (K上穿D)" in _ks.svg_kdj()
     assert "死叉 (K下穿D)" in _ks.svg_kdj()
     assert "金叉 (MA5上穿MA10)" in _ks.svg_ma_lines()
+    assert "死叉 (MA5下穿MA10)" in _ks.svg_ma_lines()
     # XML 转义: 含 < 的文案必须以 &lt; 落盘 (裸 < 会导致 SVG 不良构)
     assert "阴2收盘 &lt; 阴1收盘" in _ks.svg_kong_fang_pao()
     assert "收缩区 (&lt;50)" in _ks.svg_pmi()
@@ -201,6 +202,18 @@ def test_generated_svgs_trader_semantics():
     assert "低波动 &lt;15 (自满)" in _ks.svg_vix()
     assert "超卖区 (&lt;20)" in _ks.svg_rsi()
     assert "低换手 (&lt;1%)" in _ks.svg_turnover_rate()
+    # v12 图文语义一致性锚点: 图形标注不得与正文表格矛盾
+    assert "活跃 (3-7%)" in _ks.svg_turnover_rate(), "换手率图 3-7% 须标'活跃' (正文: 1-3% 正常, 3-7% 活跃)"
+    assert "正常 (3-7%)" not in _ks.svg_turnover_rate()
+    assert "长下影线" not in _ks.svg_long_shadow(), "kb_0035 长上影线条目不得混入下影线内容"
+    assert "下方支撑强" in _ks.svg_long_shadow_lower(), "kb_0036 长下影线须有配图"
+    assert "686万 (2020.3, 示意)" in _ks.svg_initial_claims(), "初请峰值须与正文 686万 一致"
+    assert "680K" not in _ks.svg_initial_claims(), "旧 10 倍量级错误标注不得回退"
+    assert "20 波动加大" in _ks.svg_vix(), "VIX 20 门槛须与正文 20-30 不安/波动加大 一致"
+    assert "正常偏高" not in _ks.svg_vix()
     # 人民币汇率关键点位标注 (y=180→6.20 人民币最强, y=70→7.30 贬值最深)
     rmb = _ks.svg_rmb_exchange()
     assert "6.20" in rmb and "7.30" in rmb
+    # seed 级: kb_0036 长下影线条目必须配图 (v12 拆图后)
+    seed36 = next(e for e in _ks._build_seed() if e["title"] == "长下影线")
+    assert "<svg" in seed36["content"] and "下方支撑强" in seed36["content"]
