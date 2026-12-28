@@ -48,6 +48,7 @@ from pathlib import Path
 import httpx
 import polars as pl
 
+from app import secrets_store
 from app.services.eastmoney_kline import resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ _BETALPHA_PAGE_LIMIT = 100
 _BETALPHA_MAX_PAGES = 300
 _BETALPHA_INCREMENTAL_LOOKBACK_DAYS = 14
 _BETALPHA_ENV_KEY = "BETALPHA_API_KEY"
+_BETALPHA_SECRET_FIELD = "betalpha_api_key"
 
 _EM_YIELD_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 _EM_YIELD_REPORT = "RPTA_WEB_TREASURYYIELD"
@@ -391,11 +393,51 @@ def fetch_csi300_pe_history(*, client: httpx.Client | None = None) -> pl.DataFra
     return df
 
 
+def resolve_betalpha_key() -> str:
+    """Betalpha API Key: secrets.json (界面配置) 优先, 回退 BETALPHA_API_KEY 环境变量。"""
+    return secrets_store.get_env_backed_secret(_BETALPHA_SECRET_FIELD, _BETALPHA_ENV_KEY)
+
+
+def probe_betalpha_key(
+    api_key: str, *, client: httpx.Client | None = None
+) -> tuple[bool, str]:
+    """用候选 Key 实探 Betalpha 沪深300 PE 指标 — 设置页「测试并保存」先探后存。"""
+    key = (api_key or "").strip()
+    if not key:
+        return False, "API Key 为空"
+    body = {
+        "indicator_code": _BETALPHA_PE_CODE,
+        "start_date": _BETALPHA_START_DATE.isoformat(),
+        "end_date": (date.today() + timedelta(days=1)).isoformat(),
+        "limit": 5,
+    }
+    own = client is None
+    c = _make_client(client)
+    try:
+        payload = _post_json(
+            c, _BETALPHA_SERIES_URL, body, headers={"X-API-Key": key}
+        )
+        part, _ = parse_betalpha_pe_payload(payload)
+    except Exception as exc:  # noqa: BLE001
+        text = str(exc)
+        if "401" in text:
+            return False, "API Key 无效或已过期 (401)"
+        if "403" in text:
+            return False, "API Key 无权限访问该指标 (403)"
+        return False, f"连接失败: {text}"
+    finally:
+        if own:
+            c.close()
+    if part.is_empty():
+        return False, "接口返回成功但无有效数据点"
+    return True, f"连接成功（返回 {part.height} 条样本，最新 {part['date'].max()}）"
+
+
 def fetch_betalpha_csi300_pe_history(
     *, client: httpx.Client | None = None, start_date: date | None = None
 ) -> pl.DataFrame:
     """Betalpha — 沪深300 PE_TTM 全历史 (2005-04-08 起, 需 BETALPHA_API_KEY)。"""
-    key = os.environ.get(_BETALPHA_ENV_KEY, "").strip()
+    key = resolve_betalpha_key()
     if not key:
         raise RuntimeError(f"未配置 {_BETALPHA_ENV_KEY}")
     start = (start_date or _BETALPHA_START_DATE).isoformat()

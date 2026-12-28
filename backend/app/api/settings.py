@@ -431,6 +431,10 @@ class PluginKeyIn(BaseModel):
     api_key: str
 
 
+class BetalphaKeyIn(BaseModel):
+    api_key: str
+
+
 class DataSourceJobTimeoutPrefs(BaseModel):
     data_source_job_timeout_s: int = Field(ge=60)
     data_source_long_job_timeout_s: int = Field(ge=60)
@@ -633,6 +637,58 @@ def save_plugin_key(req: PluginKeyIn) -> dict:
         "api_key_masked": secrets_store.mask(key),
         "plugin_available": bool(status and status.get("available")),
         "plugin": status,
+    }
+
+
+@router.get("/betalpha-key")
+def get_betalpha_key() -> dict:
+    """Betalpha 股债利差数据源 Key 状态 (脱敏, secrets.json 优先于 .env)。"""
+    from app.custom.market.equity_bond_spread import resolve_betalpha_key
+
+    key = resolve_betalpha_key()
+    saved = secrets_store.load().get("betalpha_api_key")
+    source = "secrets" if saved else ("env" if key else None)
+    return {
+        "configured": bool(key),
+        "api_key_masked": secrets_store.mask(key),
+        "source": source,
+    }
+
+
+@router.post("/betalpha-key")
+def save_betalpha_key(req: BetalphaKeyIn) -> dict:
+    """保存 Betalpha API Key (先探后存, 对齐 /tickflow-key 与 /plugin-key 语义)。
+
+    流程: probe_betalpha_key 用候选 Key 实探 → 有效才写 secrets.json
+    (betalpha_api_key, 优先级高于 .env 的 BETALPHA_API_KEY), 保存后无需重启。
+    """
+    from app.custom.market.equity_bond_spread import probe_betalpha_key
+
+    key = req.api_key.strip()
+    if not key:
+        return {"ok": False, "error": "API Key 为空"}
+    ok, message = probe_betalpha_key(key)
+    if not ok:
+        return {"ok": False, "reason": "invalid", "error": message}
+    secrets_store.save({"betalpha_api_key": key})
+    return {
+        "ok": True,
+        "api_key_masked": secrets_store.mask(key),
+        "message": message,
+    }
+
+
+@router.delete("/betalpha-key")
+def clear_betalpha_key() -> dict:
+    """清除界面配置的 Betalpha Key (secrets.json); .env 同名变量仍然生效。"""
+    from app.custom.market.equity_bond_spread import resolve_betalpha_key
+
+    secrets_store.clear("betalpha_api_key")
+    key = resolve_betalpha_key()
+    return {
+        "ok": True,
+        "configured": bool(key),
+        "api_key_masked": secrets_store.mask(key),
     }
 
 

@@ -1932,6 +1932,21 @@ export interface PluginKeyResult {
   plugin?: PluginDataSourceItem | null
 }
 
+export interface BetalphaKeyStatus {
+  configured: boolean
+  api_key_masked: string
+  source: 'secrets' | 'env' | null
+}
+
+export interface BetalphaKeyResult {
+  ok: boolean
+  reason?: string
+  error?: string
+  message?: string
+  api_key_masked?: string
+  configured?: boolean
+}
+
 export interface DatasetConfig {
   url: string
   method: string
@@ -2232,6 +2247,19 @@ export const api = {
   },
   clearPluginKey: (plugin: string) =>
     request<PluginKeyResult>(`/api/settings/plugin-key/${encodeURIComponent(plugin)}`, { method: 'DELETE' }),
+  betalphaKey: () => request<BetalphaKeyStatus>('/api/settings/betalpha-key'),
+  saveBetalphaKey: (apiKey: string) => {
+    // 先探后存: 后端会用候选 Key 实探 Betalpha 接口, 探测超时 10s + 余量
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 30_000)
+    return request<BetalphaKeyResult>('/api/settings/betalpha-key', {
+      method: 'POST',
+      body: JSON.stringify({ api_key: apiKey }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer))
+  },
+  clearBetalphaKey: () =>
+    request<BetalphaKeyResult>('/api/settings/betalpha-key', { method: 'DELETE' }),
   getPluginConfig: (plugin: string) =>
     request<PluginConfigResult>(`/api/settings/plugin-config/${encodeURIComponent(plugin)}`),
   savePluginConfig: (plugin: string, config: Record<string, string | number | boolean | null>) =>

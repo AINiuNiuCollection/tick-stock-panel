@@ -540,6 +540,172 @@ function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
   )
 }
 
+/** Betalpha 股债利差数据源 Key 配置 (先探后存, secrets.json 优先于 .env)。
+ *  用于沪深300 PE_TTM 全历史 (2005-04-08 起), 保存后无需重启即可被刷新任务读取。 */
+function BetalphaKeySection() {
+  const qc = useQueryClient()
+  const [keyInput, setKeyInput] = useState('')
+  const [revealing, setRevealing] = useState(false)
+  const [saved, setSaved] = useState(false)
+
+  const status = useQuery({
+    queryKey: ['betalpha-key'],
+    queryFn: api.betalphaKey,
+  })
+
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ['betalpha-key'] })
+    qc.invalidateQueries({ queryKey: ['market-equity-bond-spread'] })
+    qc.invalidateQueries({ queryKey: ['market-equity-bond-spread-analysis'] })
+  }
+
+  const save = useMutation({
+    mutationFn: () => api.saveBetalphaKey(keyInput.trim()),
+    onSuccess: (data) => {
+      invalidate()
+      if (data.ok) {
+        setKeyInput('')
+        setSaved(true)
+        setTimeout(() => setSaved(false), 2000)
+        toast('Betalpha Key 测试通过并已保存', 'success')
+      }
+    },
+    onError: (e: Error) => toast(`保存失败: ${e.message}`, 'error'),
+  })
+
+  const clear = useMutation({
+    mutationFn: () => api.clearBetalphaKey(),
+    onSuccess: (data) => {
+      invalidate()
+      toast(
+        data.configured
+          ? '已清除界面配置的 Key (.env 中的 BETALPHA_API_KEY 仍然生效)'
+          : 'Betalpha Key 已清除',
+        'success',
+      )
+    },
+    onError: (e: Error) => toast(`清除失败: ${e.message}`, 'error'),
+  })
+
+  const st = status.data
+
+  return (
+    <section className="rounded-card border border-border bg-surface p-5">
+      <div className="flex items-center gap-2 mb-2">
+        <Scale className="h-4 w-4 text-secondary" />
+        <h2 className="text-sm font-medium text-foreground">Betalpha · 股债利差数据源</h2>
+        <span className="text-[10px] text-muted/50 uppercase tracking-wider">BETALPHA_API_KEY</span>
+      </div>
+
+      <p className="text-xs text-secondary leading-relaxed mb-4">
+        用于沪深300 PE_TTM 全历史（2005-04-08 起）。在{' '}
+        <a
+          href="https://mesh.betalpha.com"
+          target="_blank"
+          rel="noreferrer"
+          className="text-accent hover:underline inline-flex items-baseline gap-0.5"
+        >
+          Betalpha 官网
+          <ExternalLink className="h-3 w-3 self-center" />
+        </a>{' '}
+        免费注册获取 API Key。Key 仅存本地（secrets.json 优先，环境变量 BETALPHA_API_KEY
+        兜底），不会上传任何第三方，请妥善保管。
+      </p>
+
+      <div className="flex items-center justify-between mb-4">
+        <div className="min-w-0">
+          <div className="text-[10px] uppercase tracking-widest text-muted">状态</div>
+          <div className="mt-1 flex items-center gap-2 min-w-0 flex-wrap">
+            {st?.configured ? (
+              <>
+                <CheckCircle2 className="h-4 w-4 text-bear shrink-0" />
+                <span className="text-sm font-medium shrink-0">已配置</span>
+                {st.api_key_masked && (
+                  <span className="font-mono text-xs text-secondary truncate" title={st.api_key_masked}>
+                    {st.api_key_masked}
+                  </span>
+                )}
+                <span className="rounded bg-elevated/70 px-1.5 py-0.5 text-[10px] text-muted">
+                  {st.source === 'secrets' ? '界面配置' : '环境变量'}
+                </span>
+              </>
+            ) : (
+              <>
+                <AlertCircle className="h-4 w-4 text-muted shrink-0" />
+                <span className="text-sm font-medium text-muted shrink-0">未配置</span>
+                <span className="text-xs text-muted/70">
+                  未配置时回退中证指数官网 PE（2011-06-28 起）
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+        {st?.source === 'secrets' && (
+          <button
+            onClick={() => clear.mutate()}
+            disabled={clear.isPending}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-btn bg-elevated text-secondary hover:text-danger text-xs transition-colors duration-150 ease-smooth disabled:opacity-50 shrink-0"
+          >
+            <Trash2 className="h-3 w-3" />
+            清除
+          </button>
+        )}
+      </div>
+
+      <form
+        onSubmit={(e) => { e.preventDefault(); if (keyInput.trim()) save.mutate() }}
+        className="space-y-2 max-w-md"
+      >
+        <div className="relative">
+          <input
+            type={revealing ? 'text' : 'password'}
+            placeholder={st?.configured ? '粘贴新 Key 替换当前' : '粘贴 Betalpha API Key'}
+            value={keyInput}
+            onChange={(e) => { setKeyInput(e.target.value); if (saved) setSaved(false) }}
+            autoComplete="off"
+            className="w-full px-3 py-2 pr-9 rounded-input bg-base border border-border text-sm font-mono focus:outline-none focus:border-accent transition-colors duration-150 ease-smooth"
+          />
+          <button
+            type="button"
+            onClick={() => setRevealing((v) => !v)}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-foreground transition-colors duration-150 ease-smooth"
+            tabIndex={-1}
+            aria-label={revealing ? '隐藏' : '显示'}
+          >
+            {revealing ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          </button>
+        </div>
+        <button
+          type="submit"
+          disabled={save.isPending || (!keyInput.trim() && !saved)}
+          className="w-full h-9 rounded-xl bg-accent text-white text-sm font-semibold flex items-center justify-center gap-2 hover:bg-accent/90 disabled:opacity-40 transition-all"
+        >
+          {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : saved ? <Check className="h-4 w-4" /> : <Save className="h-4 w-4" />}
+          {save.isPending ? '测试中...' : saved ? '已保存' : '测试并保存'}
+        </button>
+      </form>
+
+      {save.data && !save.data.ok && (
+        <div className="mt-3 text-xs text-danger flex items-center gap-1.5">
+          <AlertCircle className="h-3 w-3 shrink-0" />
+          {save.data.error || 'Key 无效，未保存'}
+        </div>
+      )}
+      {save.isError && (
+        <div className="mt-3 text-xs text-danger">
+          保存失败:{String((save.error as Error).message)}
+        </div>
+      )}
+      {st?.configured && save.data?.ok && save.data.message && (
+        <div className="mt-3 text-xs text-bear flex items-center gap-1.5">
+          <CheckCircle2 className="h-3 w-3 shrink-0" />
+          {save.data.message}
+        </div>
+      )}
+    </section>
+  )
+}
+
 /** 插件配置表单 (非 API Key 类, 如本地数据路径)。
  *  先探后存: 后端调用插件的 probe_config 验证, 无效不落盘; preferences.json 存储。 */
 function PluginConfigForm({ plugin }: { plugin: PluginDataSourceItem }) {
@@ -1040,6 +1206,9 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
 
       </section>
       </AnchorWrap>
+
+      {/* ===== Betalpha 股债利差数据源 Key 配置 ===== */}
+      <BetalphaKeySection />
 
       {/* ===== 下方: 选中源的介绍 + 配置 (单一卡片布局) ===== */}
       <AnimatePresence mode="wait">

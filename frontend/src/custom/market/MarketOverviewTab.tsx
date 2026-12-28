@@ -721,15 +721,22 @@ function SpreadChart({
   showMarkers: boolean
 }) {
   const theme = useTheme()
+  const isDark = theme === 'dark'
   const s = data.series
   const dates = s.dates
-  const axisColor = theme === 'dark' ? '#3f3f46' : '#eef0f3'
+  // 画布不吃 CSS 变量 — 曲线/坐标/提示框全部按当前背景色取高对比度配色:
+  // 暗底用浅色线 (近白), 亮底用深色线 (近黑), 避免与背景融为一体。
+  const axisColor = isDark ? '#3f3f46' : '#dbe2ea'
+  const labelColor = isDark ? '#94a3b8' : '#64748b'
   const erpColor = '#e24b4a'
-  const meanColor = theme === 'dark' ? '#e5e7eb' : '#475569'
+  const meanColor = isDark ? '#cbd5e1' : '#334155'
   const upperColor = '#f59e0b'
   const lowerColor = '#3b82f6'
-  const closeColor = theme === 'dark' ? '#e5e7eb' : '#111827'
-  const labelBg = theme === 'dark' ? 'rgba(24,24,27,0.72)' : 'rgba(255,255,255,0.85)'
+  const closeColor = isDark ? '#f8fafc' : '#0f172a'
+  const labelBg = isDark ? 'rgba(24,24,27,0.85)' : 'rgba(255,255,255,0.92)'
+  const tooltipBg = isDark ? 'rgba(24,24,27,0.96)' : 'rgba(255,255,255,0.98)'
+  const tooltipBorder = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.12)'
+  const tooltipText = isDark ? '#e5e7eb' : '#0f172a'
 
   // 固定 left/right (不用 containLabel): 上下两 grid 绘图区宽度必须一致,
   // 否则 axisPointer.link 的虚线在两幅图上不会落在同一垂直线上。
@@ -746,7 +753,7 @@ function SpreadChart({
     axisLine: { lineStyle: { color: axisColor } },
     axisLabel: {
       show: i === 1,
-      color: '#94a3b8',
+      color: labelColor,
       fontSize: 10,
       formatter: (v: string) => (range === '1y' || range === '3y' ? v.slice(0, 10) : v.slice(0, 7)),
     },
@@ -758,8 +765,8 @@ function SpreadChart({
       gridIndex: 0,
       scale: true,
       name: '沪深300',
-      nameTextStyle: { color: '#94a3b8', fontSize: 10, align: 'left' as const },
-      axisLabel: { color: '#94a3b8', fontSize: 10 },
+      nameTextStyle: { color: labelColor, fontSize: 10, align: 'left' as const },
+      axisLabel: { color: labelColor, fontSize: 10 },
       splitLine: { lineStyle: { color: axisColor } },
     },
     {
@@ -767,8 +774,8 @@ function SpreadChart({
       gridIndex: 1,
       scale: true,
       name: '盈利收益率利差（%）',
-      nameTextStyle: { color: '#94a3b8', fontSize: 10, align: 'left' as const },
-      axisLabel: { color: '#94a3b8', fontSize: 10 },
+      nameTextStyle: { color: labelColor, fontSize: 10, align: 'left' as const },
+      axisLabel: { color: labelColor, fontSize: 10 },
       splitLine: { lineStyle: { color: axisColor } },
     },
   ]
@@ -786,7 +793,7 @@ function SpreadChart({
     data: s.hs300_close,
     showSymbol: false,
     connectNulls: true,
-    lineStyle: { width: 1.3, color: closeColor },
+    lineStyle: { width: 1.5, color: closeColor },
     itemStyle: { color: closeColor },
     z: 3,
   })
@@ -845,7 +852,7 @@ function SpreadChart({
       data: s.mean,
       showSymbol: false,
       connectNulls: false,
-      lineStyle: { width: 1.2, color: meanColor },
+      lineStyle: { width: 1.3, color: meanColor },
       itemStyle: { color: meanColor },
       z: 3,
     },
@@ -884,8 +891,8 @@ function SpreadChart({
         },
         {
           yAxis: rearm,
-          lineStyle: { color: '#94a3b8', type: 'dashed', opacity: 0.55 },
-          label: { ...markLabelBase, formatter: `重新计数 ${rearm.toFixed(1)}%`, color: '#94a3b8' },
+          lineStyle: { color: labelColor, type: 'dashed', opacity: 0.65 },
+          label: { ...markLabelBase, formatter: `重新计数 ${rearm.toFixed(1)}%`, color: labelColor },
         },
       ],
     },
@@ -996,7 +1003,7 @@ function SpreadChart({
     const rows: string[] = []
     const add = (label: string, value: string, color?: string) =>
       rows.push(
-        `<div style="display:flex;justify-content:space-between;gap:18px"><span style="color:#94a3b8">${
+        `<div style="display:flex;justify-content:space-between;gap:18px"><span style="color:${labelColor}">${
           color
             ? `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:4px"></span>`
             : ''
@@ -1017,12 +1024,15 @@ function SpreadChart({
     animation: false,
     axisPointer: {
       link: [{ xAxisIndex: 'all' }],
-      lineStyle: { color: '#94a3b8', type: 'dashed', width: 1 },
+      lineStyle: { color: labelColor, type: 'dashed', width: 1 },
     },
     tooltip: {
       trigger: 'axis',
       confine: true,
-      axisPointer: { type: 'line', lineStyle: { color: '#94a3b8', type: 'dashed', width: 1 } },
+      backgroundColor: tooltipBg,
+      borderColor: tooltipBorder,
+      textStyle: { color: tooltipText, fontSize: 12 },
+      axisPointer: { type: 'line', lineStyle: { color: labelColor, type: 'dashed', width: 1 } },
       formatter: tooltipFormatter,
     },
     legend: { show: false },
@@ -1038,10 +1048,10 @@ function SpreadChart({
         bottom: 8,
         height: 16,
         borderColor: 'transparent',
-        backgroundColor: theme === 'dark' ? '#18181b' : '#f4f4f5',
+        backgroundColor: isDark ? '#18181b' : '#f4f4f5',
         fillerColor: 'rgba(148,163,184,0.18)',
-        handleStyle: { color: '#94a3b8' },
-        textStyle: { color: '#94a3b8', fontSize: 10 },
+        handleStyle: { color: labelColor },
+        textStyle: { color: labelColor, fontSize: 10 },
       },
     ],
     series,
@@ -1452,7 +1462,7 @@ function EquityBondSpreadSection() {
         <span className="flex items-center gap-1">
           <span
             className="inline-block h-0.5 w-4"
-            style={{ background: theme === 'dark' ? '#e5e7eb' : '#475569' }}
+            style={{ background: theme === 'dark' ? '#cbd5e1' : '#334155' }}
           />
           均线
         </span>

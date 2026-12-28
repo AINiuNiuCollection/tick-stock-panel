@@ -804,3 +804,128 @@ class TestAnalysisApi:
         monkeypatch.setattr(market_api, "load_equity_bond_spread", lambda *a, **k: None)
         res = self._client().get("/api/market/equity_bond_spread/analysis")
         assert res.status_code == 404
+
+
+class TestBetalphaKeySettings:
+    def test_resolve_key_prefers_secrets_over_env(self, monkeypatch):
+        monkeypatch.setenv("BETALPHA_API_KEY", "env-key")
+        monkeypatch.setattr(
+            ebs.secrets_store, "load", lambda: {"betalpha_api_key": "ui-key"}
+        )
+        assert ebs.resolve_betalpha_key() == "ui-key"
+        monkeypatch.setattr(ebs.secrets_store, "load", lambda: {})
+        assert ebs.resolve_betalpha_key() == "env-key"
+        monkeypatch.delenv("BETALPHA_API_KEY")
+        assert ebs.resolve_betalpha_key() == ""
+
+    def test_probe_betalpha_key_success(self, monkeypatch):
+        captured: dict = {}
+
+        def fake_post(client, url, payload, headers=None):
+            captured["headers"] = headers
+            captured["payload"] = payload
+            return {
+                "success": True,
+                "data": {"points": [{"date": "2005-04-08", "value": 12.5}]},
+            }
+
+        monkeypatch.setattr(ebs, "_post_json", fake_post)
+        ok, msg = ebs.probe_betalpha_key("bm_test")
+        assert ok is True
+        assert "连接成功" in msg
+        assert captured["headers"] == {"X-API-Key": "bm_test"}
+        assert captured["payload"]["indicator_code"] == ebs._BETALPHA_PE_CODE
+
+    def test_probe_betalpha_key_failures(self, monkeypatch):
+        assert ebs.probe_betalpha_key("  ") == (False, "API Key 为空")
+
+        def fake_401(*a, **k):
+            raise RuntimeError("请求失败 (url): Client error '401 Unauthorized'")
+
+        monkeypatch.setattr(ebs, "_post_json", fake_401)
+        ok, msg = ebs.probe_betalpha_key("bad")
+        assert ok is False
+        assert "401" in msg
+
+        monkeypatch.setattr(
+            ebs, "_post_json", lambda *a, **k: {"success": True, "data": {"points": []}}
+        )
+        ok, msg = ebs.probe_betalpha_key("empty")
+        assert ok is False
+        assert "无有效数据点" in msg
+
+
+class TestBetalphaKeyApi:
+    @staticmethod
+    def _client():
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api import settings as settings_api
+
+        app = FastAPI()
+        app.include_router(settings_api.router)
+        return TestClient(app)
+
+    def test_get_status_env_source(self, monkeypatch):
+        from app.api import settings as settings_api
+
+        monkeypatch.setattr(settings_api.secrets_store, "load", lambda: {})
+        monkeypatch.setattr(ebs, "resolve_betalpha_key", lambda: "env-key-1234")
+        res = self._client().get("/api/settings/betalpha-key")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["configured"] is True
+        assert body["source"] == "env"
+        assert body["api_key_masked"].startswith("env-")
+
+    def test_save_probes_then_saves(self, monkeypatch):
+        from app.api import settings as settings_api
+
+        saved: dict = {}
+        monkeypatch.setattr(
+            settings_api.secrets_store,
+            "save",
+            lambda updates: (saved.update(updates) or saved),
+        )
+        monkeypatch.setattr(ebs, "probe_betalpha_key", lambda key: (True, "连接成功"))
+        res = self._client().post(
+            "/api/settings/betalpha-key", json={"api_key": " bm_abc123456 "}
+        )
+        assert res.status_code == 200
+        assert res.json()["ok"] is True
+        assert saved == {"betalpha_api_key": "bm_abc123456"}
+
+    def test_save_invalid_key_not_persisted(self, monkeypatch):
+        from app.api import settings as settings_api
+
+        calls: list = []
+        monkeypatch.setattr(
+            settings_api.secrets_store, "save", lambda updates: calls.append(updates)
+        )
+        monkeypatch.setattr(
+            ebs, "probe_betalpha_key", lambda key: (False, "API Key 无效或已过期 (401)")
+        )
+        res = self._client().post(
+            "/api/settings/betalpha-key", json={"api_key": "bad"}
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is False
+        assert "401" in body["error"]
+        assert calls == []
+
+    def test_clear_key(self, monkeypatch):
+        from app.api import settings as settings_api
+
+        cleared: list = []
+        monkeypatch.setattr(
+            settings_api.secrets_store,
+            "clear",
+            lambda *keys: (cleared.append(keys) or {}),
+        )
+        monkeypatch.setattr(ebs, "resolve_betalpha_key", lambda: "")
+        res = self._client().delete("/api/settings/betalpha-key")
+        assert res.status_code == 200
+        assert res.json()["configured"] is False
+        assert cleared == [("betalpha_api_key",)]
