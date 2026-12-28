@@ -689,7 +689,7 @@ function SpreadSlider({
   onChange: (v: number) => void
 }) {
   return (
-    <label className="flex items-center gap-2 text-xs">
+    <label className="flex items-center gap-1.5 text-xs">
       <span className="whitespace-nowrap text-muted">{label}</span>
       <input
         type="range"
@@ -700,7 +700,10 @@ function SpreadSlider({
         onChange={(e) => onChange(Number(e.target.value))}
         className="min-w-0 flex-1 accent-blue-500"
       />
-      <span className="w-24 shrink-0 text-right font-mono text-foreground">{valueText}</span>
+      {/* 数值紧邻进度条右端 (固定宽度保证同排滑块等宽, text-left 避免右侧留白) */}
+      <span className="w-20 shrink-0 whitespace-nowrap text-left font-mono text-foreground">
+        {valueText}
+      </span>
     </label>
   )
 }
@@ -901,17 +904,15 @@ function SpreadChart({
 
   // 标记: 信号日 + 利差见顶 (顶) + 指数底部 (底)
   if (showMarkers) {
+    // 信号日统一用红色圆点 + 反色描边: 利差主线本身是红色, 同色菱形会融为一体;
+    // 圆点随后端返回的 signals 动态重算 (参数/信号来源变化时自动增减)。
+    const signalColor = '#ef4444'
+    const signalRing = isDark ? '#f8fafc' : '#0f172a'
     const signalPoints = s.signals
       .filter((sig) => sig.erp != null)
       .map((sig) => ({
         value: [sig.date, sig.erp],
-        itemStyle: {
-          color: sig.types.includes('fixed_up')
-            ? erpColor
-            : sig.types.includes('upper_band_up')
-              ? upperColor
-              : lowerColor,
-        },
+        itemStyle: { color: signalColor, borderColor: signalRing, borderWidth: 1.5 },
       }))
     if (signalPoints.length) {
       series.push({
@@ -920,10 +921,10 @@ function SpreadChart({
         xAxisIndex: 1,
         yAxisIndex: 1,
         data: signalPoints,
-        symbol: 'diamond',
-        symbolSize: 8,
+        symbol: 'circle',
+        symbolSize: 10,
         silent: true,
-        z: 6,
+        z: 9,
       })
     }
     const peakMap = new Map<string, number>()
@@ -1196,7 +1197,7 @@ function EquityBondSpreadSection() {
           <b className="text-foreground">信号后跌幅中位数</b>：信号日收盘至信号后最低点收盘的跌幅（%），仅统计已反转信号；展示中位数与最深值。
         </div>
         <div>
-          <b className="text-foreground">图表标记与日期标注</b>：菱形标记为信号日（红=上穿固定值，橙=上穿上轨，蓝=下穿下轨）；「利差见顶」标记利差最高点，「指数底部」标记沪深300最低点。「日期标注」控制顶底标记是否显示日期；「隐藏标记」控制是否显示全部信号与顶底标记。
+          <b className="text-foreground">图表标记与日期标注</b>：红色圆点标记为信号日（悬停显示信号类型：上穿固定值 / 上穿上轨 / 下穿下轨，随参数与信号来源动态更新）；「利差见顶」标记利差最高点，「指数底部」标记沪深300最低点。「日期标注」控制顶底标记是否显示日期；「隐藏标记」控制是否显示全部信号与顶底标记。
         </div>
         <div>
           <b className="text-foreground">区间按钮与对数坐标</b>：全部 / 10年 / 5年 / 3年 / 1年快速切换观察窗口；「对数坐标」切换上方沪深300纵轴为对数刻度；图下方滑块可拖动或框选任意区间。
@@ -1458,6 +1459,16 @@ function EquityBondSpreadSection() {
         <span className="flex items-center gap-1">
           <span className="inline-block h-0.5 w-4" style={{ background: '#e24b4a' }} />
           盈利收益率利差
+        </span>
+        <span className="flex items-center gap-1">
+          <span
+            className="inline-block h-2.5 w-2.5 rounded-full"
+            style={{
+              background: '#ef4444',
+              boxShadow: `0 0 0 1.5px ${theme === 'dark' ? '#f8fafc' : '#0f172a'}`,
+            }}
+          />
+          信号日
         </span>
         <span className="flex items-center gap-1">
           <span
