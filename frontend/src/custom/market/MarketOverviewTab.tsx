@@ -10,12 +10,16 @@
 import { useEffect, useRef, useState } from 'react'
 import * as echarts from 'echarts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, CalendarDays, ClipboardList, Compass, Crosshair, Gauge, Loader2, RefreshCw, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
+import { Activity, CalendarDays, ClipboardList, Compass, Crosshair, Gauge, HelpCircle, Loader2, RefreshCw, Scale, Thermometer, TrendingDown, TrendingUp } from 'lucide-react'
 import {
   api,
   type MarketLevels,
   type MarketOverviewResponse,
   type MarketSentimentResponse,
+  type MarketSpreadAnalysisParams,
+  type MarketSpreadAnalysisResponse,
+  type MarketSpreadSignalSource,
+  type MarketSpreadTenor,
   type MarketStyleCompassPair,
   type MarketStyleCompassResponse,
   type MarketThermometerRow,
@@ -270,6 +274,12 @@ function DigestStrip() {
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
+  const spreadQ = useQuery({
+    queryKey: ['market-equity-bond-spread'],
+    queryFn: () => api.marketEquityBondSpread(),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
   if (q.isLoading || q.isError || !q.data?.rows.length) return null
   const rows = q.data.rows
   const by1d = rows
@@ -315,6 +325,14 @@ function DigestStrip() {
       const extreme = pair.percentile >= 80 || pair.percentile <= 20
       items.push(`${label} ${pair.percentile.toFixed(0)}% 分位${extreme ? '·风格极端' : ''}`)
     }
+  }
+  // ④ 股债利差 — 沪深300 盈利收益率口径 (5年分位, 样本不足不出分位)
+  const spread = spreadQ.data
+  if (spread?.current.erp_pe_pp != null) {
+    const p5 = spread.stats.erp_pe['5y']?.percentile
+    items.push(
+      `股债利差 ${spread.current.erp_pe_pp.toFixed(2)}pp${p5 != null ? ` · 5年分位 ${(p5 * 100).toFixed(0)}%` : ''}`,
+    )
   }
   return (
     <div className="mx-5 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs">
@@ -603,6 +621,879 @@ function SentimentStrip() {  const q = useQuery({
   )
 }
 
+type SpreadRangeKey = 'all' | '10y' | '5y' | '3y' | '1y'
+const SPREAD_RANGE_DAYS: Record<Exclude<SpreadRangeKey, 'all'>, number> = {
+  '1y': 365,
+  '3y': 365 * 3,
+  '5y': 365 * 5,
+  '10y': 365 * 10,
+}
+const SPREAD_RANGE_OPTIONS: [SpreadRangeKey, string][] = [
+  ['all', '全部'],
+  ['10y', '10年'],
+  ['5y', '5年'],
+  ['3y', '3年'],
+  ['1y', '1年'],
+]
+const SPREAD_TENOR_OPTIONS: [MarketSpreadTenor, string][] = [
+  ['10y', '盈利收益率 − 10年国债'],
+  ['5y', '盈利收益率 − 5年国债'],
+  ['30y', '盈利收益率 − 30年国债'],
+]
+const SPREAD_SOURCE_OPTIONS: [MarketSpreadSignalSource, string][] = [
+  ['all', '全部信号'],
+  ['fixed', '固定值上穿'],
+  ['band', '轨道信号'],
+]
+const SPREAD_MEAN_YEAR_OPTIONS = [1, 2.5, 5]
+const SPREAD_DEFAULT_PARAMS: MarketSpreadAnalysisParams = {
+  tenor: '10y',
+  threshold: 6.0,
+  pullback: 0.5,
+  reversal_pct: 20,
+  mean_years: 2.5,
+  upper_sigma: 2.0,
+  lower_sigma: 2.0,
+  source: 'all',
+}
+const SPREAD_SIGNAL_TYPE_LABEL: Record<string, string> = {
+  fixed_up: '上穿固定值',
+  upper_band_up: '上穿上轨',
+  lower_band_down: '下穿下轨',
+}
+
+/** 区间预设 → dataZoom 起始百分比 (按末日期向前推 N 个自然年) */
+function spreadZoomStart(dates: string[], range: SpreadRangeKey): number {
+  if (range === 'all' || dates.length === 0) return 0
+  const last = new Date(dates[dates.length - 1]).getTime()
+  const cutoff = last - SPREAD_RANGE_DAYS[range] * 86400000
+  const idx = dates.findIndex((d) => new Date(d).getTime() >= cutoff)
+  return idx <= 0 ? 0 : (idx / dates.length) * 100
+}
+
+function SpreadSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  valueText,
+  onChange,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  valueText: string
+  onChange: (v: number) => void
+}) {
+  return (
+    <label className="flex items-center gap-2 text-xs">
+      <span className="whitespace-nowrap text-muted">{label}</span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="min-w-0 flex-1 accent-blue-500"
+      />
+      <span className="w-24 shrink-0 text-right font-mono text-foreground">{valueText}</span>
+    </label>
+  )
+}
+
+/** 股债利差 (沪深300 ERP) — 上下双图: 上沪深300, 下盈利收益率利差 + 均线/上下轨 + 信号/顶底标记。
+ *  零预测性: 只呈现当前值/分位/信号统计事实, 不给方向判断。 */
+function SpreadChart({
+  data,
+  range,
+  logScale,
+  showDateLabels,
+  showMarkers,
+}: {
+  data: MarketSpreadAnalysisResponse
+  range: SpreadRangeKey
+  logScale: boolean
+  showDateLabels: boolean
+  showMarkers: boolean
+}) {
+  const theme = useTheme()
+  const s = data.series
+  const dates = s.dates
+  const axisColor = theme === 'dark' ? '#3f3f46' : '#eef0f3'
+  const erpColor = '#e24b4a'
+  const meanColor = theme === 'dark' ? '#e5e7eb' : '#475569'
+  const upperColor = '#f59e0b'
+  const lowerColor = '#3b82f6'
+  const closeColor = theme === 'dark' ? '#e5e7eb' : '#111827'
+  const labelBg = theme === 'dark' ? 'rgba(24,24,27,0.72)' : 'rgba(255,255,255,0.85)'
+
+  // 固定 left/right (不用 containLabel): 上下两 grid 绘图区宽度必须一致,
+  // 否则 axisPointer.link 的虚线在两幅图上不会落在同一垂直线上。
+  const grids = [
+    { left: 64, right: 18, top: 32, height: '30%' },
+    { left: 64, right: 18, top: '46%', bottom: 58 },
+  ]
+  const xAxes = grids.map((_, i) => ({
+    type: 'category' as const,
+    gridIndex: i,
+    data: dates,
+    boundaryGap: false,
+    axisTick: { show: false },
+    axisLine: { lineStyle: { color: axisColor } },
+    axisLabel: {
+      show: i === 1,
+      color: '#94a3b8',
+      fontSize: 10,
+      formatter: (v: string) => (range === '1y' || range === '3y' ? v.slice(0, 10) : v.slice(0, 7)),
+    },
+    axisPointer: { label: { show: false } },
+  }))
+  const yAxes = [
+    {
+      type: logScale ? ('log' as const) : ('value' as const),
+      gridIndex: 0,
+      scale: true,
+      name: '沪深300',
+      nameTextStyle: { color: '#94a3b8', fontSize: 10, align: 'left' as const },
+      axisLabel: { color: '#94a3b8', fontSize: 10 },
+      splitLine: { lineStyle: { color: axisColor } },
+    },
+    {
+      type: 'value' as const,
+      gridIndex: 1,
+      scale: true,
+      name: '盈利收益率利差（%）',
+      nameTextStyle: { color: '#94a3b8', fontSize: 10, align: 'left' as const },
+      axisLabel: { color: '#94a3b8', fontSize: 10 },
+      splitLine: { lineStyle: { color: axisColor } },
+    },
+  ]
+
+  const zoomStart = spreadZoomStart(dates, range)
+  const zoom = { start: zoomStart, end: 100 }
+
+  const series: object[] = []
+  // 上: 沪深300
+  series.push({
+    name: '沪深300',
+    type: 'line',
+    xAxisIndex: 0,
+    yAxisIndex: 0,
+    data: s.hs300_close,
+    showSymbol: false,
+    connectNulls: true,
+    lineStyle: { width: 1.3, color: closeColor },
+    itemStyle: { color: closeColor },
+    z: 3,
+  })
+
+  // 下: 上下轨填充 + 轨线 + 均线
+  const bandData = s.upper.map((u, i) =>
+    u == null || s.lower[i] == null ? null : Math.round((u - (s.lower[i] as number)) * 1000) / 1000,
+  )
+  series.push(
+    {
+      name: '__band_lower',
+      type: 'line',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      data: s.lower,
+      stack: 'band',
+      showSymbol: false,
+      connectNulls: false,
+      silent: true,
+      lineStyle: { width: 1, color: lowerColor, type: 'dashed', opacity: 0.85 },
+      itemStyle: { color: lowerColor },
+      z: 1,
+    },
+    {
+      name: '__band_fill',
+      type: 'line',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      data: bandData,
+      stack: 'band',
+      showSymbol: false,
+      connectNulls: false,
+      silent: true,
+      lineStyle: { width: 0, opacity: 0 },
+      areaStyle: { color: theme === 'dark' ? 'rgba(245,158,11,0.10)' : 'rgba(245,158,11,0.08)' },
+      z: 1,
+    },
+    {
+      name: '__band_upper',
+      type: 'line',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      data: s.upper,
+      showSymbol: false,
+      connectNulls: false,
+      silent: true,
+      lineStyle: { width: 1, color: upperColor, type: 'dashed', opacity: 0.85 },
+      itemStyle: { color: upperColor },
+      z: 2,
+    },
+    {
+      name: '均线',
+      type: 'line',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      data: s.mean,
+      showSymbol: false,
+      connectNulls: false,
+      lineStyle: { width: 1.2, color: meanColor },
+      itemStyle: { color: meanColor },
+      z: 3,
+    },
+  )
+
+  // 下: 利差主线 + 信号线/重新计数线
+  const rearm = data.params.threshold - data.params.pullback
+  const markLabelBase = {
+    position: 'insideStartTop' as const,
+    fontSize: 10,
+    padding: [2, 4] as [number, number],
+    borderRadius: 3,
+    backgroundColor: labelBg,
+  }
+  series.push({
+    name: '盈利收益率利差',
+    type: 'line',
+    xAxisIndex: 1,
+    yAxisIndex: 1,
+    data: s.erp,
+    showSymbol: false,
+    lineStyle: { width: 1.6, color: erpColor },
+    itemStyle: { color: erpColor },
+    markLine: {
+      silent: true,
+      symbol: 'none',
+      data: [
+        {
+          yAxis: data.params.threshold,
+          lineStyle: { color: '#ef4444', type: 'dashed', opacity: 0.55 },
+          label: {
+            ...markLabelBase,
+            formatter: `信号 ${data.params.threshold.toFixed(1)}%`,
+            color: '#ef4444',
+          },
+        },
+        {
+          yAxis: rearm,
+          lineStyle: { color: '#94a3b8', type: 'dashed', opacity: 0.55 },
+          label: { ...markLabelBase, formatter: `重新计数 ${rearm.toFixed(1)}%`, color: '#94a3b8' },
+        },
+      ],
+    },
+    z: 4,
+  })
+
+  // 标记: 信号日 + 利差见顶 (顶) + 指数底部 (底)
+  if (showMarkers) {
+    const signalPoints = s.signals
+      .filter((sig) => sig.erp != null)
+      .map((sig) => ({
+        value: [sig.date, sig.erp],
+        itemStyle: {
+          color: sig.types.includes('fixed_up')
+            ? erpColor
+            : sig.types.includes('upper_band_up')
+              ? upperColor
+              : lowerColor,
+        },
+      }))
+    if (signalPoints.length) {
+      series.push({
+        name: '信号',
+        type: 'scatter',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: signalPoints,
+        symbol: 'diamond',
+        symbolSize: 8,
+        silent: true,
+        z: 6,
+      })
+    }
+    const peakMap = new Map<string, number>()
+    const bottomMap = new Map<string, number>()
+    for (const sig of s.signals) {
+      if (sig.peak_date && !peakMap.has(sig.peak_date)) {
+        const idx = dates.indexOf(sig.peak_date)
+        const v = idx >= 0 ? s.erp[idx] : null
+        if (v != null) peakMap.set(sig.peak_date, v)
+      }
+      if (sig.bottom_date && !bottomMap.has(sig.bottom_date)) {
+        const idx = dates.indexOf(sig.bottom_date)
+        const v = idx >= 0 ? s.hs300_close[idx] : null
+        if (v != null) bottomMap.set(sig.bottom_date, v)
+      }
+    }
+    if (peakMap.size) {
+      series.push({
+        name: '利差见顶',
+        type: 'scatter',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: Array.from(peakMap.entries()).map(([d, v]) => ({ value: [d, v] })),
+        symbol: 'triangle',
+        symbolSize: 10,
+        symbolRotate: 180,
+        itemStyle: { color: upperColor },
+        label: {
+          show: showDateLabels,
+          position: 'top',
+          formatter: (p: any) => String(p.value?.[0] ?? ''),
+          fontSize: 9,
+          color: upperColor,
+          backgroundColor: labelBg,
+          padding: [1, 3],
+          borderRadius: 2,
+        },
+        silent: true,
+        z: 7,
+      })
+    }
+    if (bottomMap.size) {
+      series.push({
+        name: '指数底部',
+        type: 'scatter',
+        xAxisIndex: 0,
+        yAxisIndex: 0,
+        data: Array.from(bottomMap.entries()).map(([d, v]) => ({ value: [d, v] })),
+        symbol: 'triangle',
+        symbolSize: 10,
+        itemStyle: { color: '#1d9e75' },
+        label: {
+          show: showDateLabels,
+          position: 'bottom',
+          formatter: (p: any) => String(p.value?.[0] ?? ''),
+          fontSize: 9,
+          color: '#1d9e75',
+          backgroundColor: labelBg,
+          padding: [1, 3],
+          borderRadius: 2,
+        },
+        silent: true,
+        z: 7,
+      })
+    }
+  }
+
+  const fmt2 = (v: number | null | undefined) => (v == null ? '—' : Number(v).toFixed(2))
+  const signalByDate = new Map(s.signals.map((sig) => [sig.date, sig]))
+  const tooltipFormatter = (params: any) => {
+    const arr = Array.isArray(params) ? params : [params]
+    const anchor = arr.find((p: any) => p?.seriesName === '盈利收益率利差') ?? arr[0]
+    const date = anchor?.axisValue ?? anchor?.name
+    let idx = typeof anchor?.dataIndex === 'number' ? anchor.dataIndex : -1
+    if ((idx < 0 || dates[idx] !== date) && typeof date === 'string') idx = dates.indexOf(date)
+    if (idx == null || idx < 0) return ''
+    const rows: string[] = []
+    const add = (label: string, value: string, color?: string) =>
+      rows.push(
+        `<div style="display:flex;justify-content:space-between;gap:18px"><span style="color:#94a3b8">${
+          color
+            ? `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:4px"></span>`
+            : ''
+        }${label}</span><span style="font-family:ui-monospace,monospace">${value}</span></div>`,
+      )
+    add('沪深300', fmt2(s.hs300_close[idx]))
+    add('盈利收益率利差', s.erp[idx] == null ? '—' : `${fmt2(s.erp[idx])}%`, erpColor)
+    add(data.params.tenor_label, s.yield[idx] == null ? '—' : `${fmt2(s.yield[idx])}%`)
+    add('均线', s.mean[idx] == null ? '—' : `${fmt2(s.mean[idx])}%`, meanColor)
+    add('上轨', s.upper[idx] == null ? '—' : `${fmt2(s.upper[idx])}%`, upperColor)
+    add('下轨', s.lower[idx] == null ? '—' : `${fmt2(s.lower[idx])}%`, lowerColor)
+    const sig = signalByDate.get(dates[idx])
+    if (sig) add('信号', sig.types.map((t) => SPREAD_SIGNAL_TYPE_LABEL[t] ?? t).join(' / '), erpColor)
+    return `<div style="min-width:200px;font-size:12px;line-height:1.65"><div style="margin-bottom:4px;font-weight:500">${dates[idx]}</div>${rows.join('')}</div>`
+  }
+
+  const option: echarts.EChartsCoreOption = {
+    animation: false,
+    axisPointer: {
+      link: [{ xAxisIndex: 'all' }],
+      lineStyle: { color: '#94a3b8', type: 'dashed', width: 1 },
+    },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      axisPointer: { type: 'line', lineStyle: { color: '#94a3b8', type: 'dashed', width: 1 } },
+      formatter: tooltipFormatter,
+    },
+    legend: { show: false },
+    grid: grids,
+    xAxis: xAxes,
+    yAxis: yAxes,
+    dataZoom: [
+      { type: 'inside', xAxisIndex: [0, 1], ...zoom },
+      {
+        type: 'slider',
+        xAxisIndex: [0, 1],
+        ...zoom,
+        bottom: 8,
+        height: 16,
+        borderColor: 'transparent',
+        backgroundColor: theme === 'dark' ? '#18181b' : '#f4f4f5',
+        fillerColor: 'rgba(148,163,184,0.18)',
+        handleStyle: { color: '#94a3b8' },
+        textStyle: { color: '#94a3b8', fontSize: 10 },
+      },
+    ],
+    series,
+  }
+  return useChart(option, [data, theme, range, logScale, showDateLabels, showMarkers], 520)
+}
+
+function EquityBondSpreadSection() {
+  const theme = useTheme()
+  const qc = useQueryClient()
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshErrors, setRefreshErrors] = useState<string[]>([])
+  const [params, setParams] = useState<MarketSpreadAnalysisParams>(SPREAD_DEFAULT_PARAMS)
+  const [debouncedParams, setDebouncedParams] =
+    useState<MarketSpreadAnalysisParams>(SPREAD_DEFAULT_PARAMS)
+  const [range, setRange] = useState<SpreadRangeKey>('all')
+  const [logScale, setLogScale] = useState(false)
+  const [showDateLabels, setShowDateLabels] = useState(true)
+  const [showMarkers, setShowMarkers] = useState(true)
+  const [helpOpen, setHelpOpen] = useState(false)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedParams(params), 250)
+    return () => window.clearTimeout(timer)
+  }, [params])
+
+  const q = useQuery({
+    queryKey: ['market-equity-bond-spread-analysis', debouncedParams],
+    queryFn: () => api.marketEquityBondSpreadAnalysis(debouncedParams),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+    placeholderData: (prev) => prev,
+  })
+
+  const onRefresh = async () => {
+    setRefreshing(true)
+    setRefreshErrors([])
+    try {
+      const res = await api.marketEquityBondSpreadRefresh()
+      setRefreshErrors(res.errors ?? [])
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['market-equity-bond-spread'] }),
+        qc.invalidateQueries({ queryKey: ['market-equity-bond-spread-analysis'] }),
+      ])
+    } catch {
+      // request() 已弹错误提示
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const updateParam = <K extends keyof MarketSpreadAnalysisParams>(
+    key: K,
+    value: MarketSpreadAnalysisParams[K],
+  ) => setParams((prev) => ({ ...prev, [key]: value }))
+
+  const selectCls = 'rounded-md border border-border bg-base px-2 py-1 text-xs text-foreground'
+  const refreshBtn = (
+    <button
+      onClick={onRefresh}
+      disabled={refreshing}
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted hover:text-foreground disabled:opacity-50"
+      title="重新抓取 Betalpha 沪深300 PE_TTM / 股息率快照 / 沪深300收盘 + 东财 5/10/30Y 国债收益率 (与每日 17:05 自动刷新同一函数)"
+    >
+      {refreshing ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : (
+        <RefreshCw className="h-3.5 w-3.5" />
+      )}
+      {refreshing ? '刷新中…' : '刷新'}
+    </button>
+  )
+  const header = (
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+        <Scale size={15} className="text-accent" />
+        股债利差 · 沪深300
+      </h3>
+      <div className="flex flex-wrap items-center gap-2">
+        {q.data && (
+          <span className="text-[10px] text-muted">
+            日度数据：{q.data.coverage.start} 至 {q.data.coverage.end}
+          </span>
+        )}
+        <button
+          type="button"
+          aria-pressed={helpOpen}
+          aria-label="查看股债利差指标说明"
+          title="查看股债利差指标说明"
+          onClick={() => setHelpOpen((v) => !v)}
+          className={`inline-flex h-7 w-7 items-center justify-center rounded border transition-colors ${
+            helpOpen
+              ? 'border-accent/40 bg-accent/10 text-accent'
+              : 'border-border bg-base text-secondary hover:text-foreground'
+          }`}
+        >
+          <HelpCircle className="h-3.5 w-3.5" />
+        </button>
+        {refreshBtn}
+      </div>
+    </header>
+  )
+  const helpPanel = helpOpen ? (
+    <div className="mt-3 rounded-md border border-border bg-base p-3 text-[11px] leading-relaxed text-secondary">
+      <div className="mb-1.5 font-medium text-foreground">指标说明</div>
+      <div className="grid grid-cols-1 gap-x-6 gap-y-1.5 md:grid-cols-2">
+        <div>
+          <b className="text-foreground">利差口径</b>：
+          <span className="font-mono">1 / PE_TTM × 100 − N年期国债收益率</span>，N 可选 5/10/30
+          年（默认 10 年）。把沪深300看作一家公司，<span className="font-mono">1 / PE_TTM</span>{' '}
+          是盈利回报率（盈利收益率），减去无风险利率就是投资股票相对买国债多拿的「风险补偿」。数值越高，股票相对债券越便宜。
+        </div>
+        <div>
+          <b className="text-foreground">信号：利差上穿</b>：利差从前一日低于阈值变为当日不低于阈值时触发「上穿固定值」信号（默认
+          6.0%）。<b className="text-foreground">再次触发所需回撤</b>：信号触发后，利差须回落至触发线下方且距离超过该回撤（默认
+          0.5 个百分点，即回到 5.5% 以下）才重新计数，避免同一轮上升反复触发。
+        </div>
+        <div>
+          <b className="text-foreground">轨道信号与均值周期</b>：均线 = 利差在所选周期（默认 2.5 年 ≈ 625
+          个交易日）的滚动均值；σ 为该周期样本标准差（n−1）。<b className="text-foreground">上穿上轨</b> =
+          利差上穿「均线 + 上轨σ」；<b className="text-foreground">下穿下轨</b> =
+          利差下穿「均线 − 下轨σ」。周期未满时不计算轨道，也不触发轨道信号。上穿上轨后须回落至轨道下方、下穿下轨后须回升至轨道上方且距离超过回撤才重新计数。
+        </div>
+        <div>
+          <b className="text-foreground">同日合并与信号来源</b>：同一交易日触发多类信号合并为 1
+          个信号日；各类型独立计数。信号来源可选「全部信号 / 固定值上穿 / 轨道信号」，用于筛选参与统计与图上标记的信号。
+        </div>
+        <div>
+          <b className="text-foreground">最新利差与历史分位</b>：最新交易日的利差；历史分位 = 当前值在全历史有效样本中「严格小于」的占比，0%
+          = 历史最低，100% = 历史最高。
+        </div>
+        <div>
+          <b className="text-foreground">信号次数 / 已反转 / 不同底部</b>：信号次数为合并后的信号日数；已反转 =
+          信号后指数先跌至最低点、自该最低点收盘涨幅达到「反转」阈值（默认 20%）的信号数；不同底部 =
+          各信号信号后最低点日期去重后的数量。
+        </div>
+        <div>
+          <b className="text-foreground">到见顶的中位数</b>：到见顶指「利差见顶」——信号日到下一个信号日（不含）之间利差最高点所在日
+          （最后一个信号取至数据末日）的交易日数；展示中位数与最短/最长。
+        </div>
+        <div>
+          <b className="text-foreground">信号后跌幅中位数</b>：信号日收盘至信号后最低点收盘的跌幅（%），仅统计已反转信号；展示中位数与最深值。
+        </div>
+        <div>
+          <b className="text-foreground">图表标记与日期标注</b>：菱形标记为信号日（红=上穿固定值，橙=上穿上轨，蓝=下穿下轨）；「利差见顶」标记利差最高点，「指数底部」标记沪深300最低点。「日期标注」控制顶底标记是否显示日期；「隐藏标记」控制是否显示全部信号与顶底标记。
+        </div>
+        <div>
+          <b className="text-foreground">区间按钮与对数坐标</b>：全部 / 10年 / 5年 / 3年 / 1年快速切换观察窗口；「对数坐标」切换上方沪深300纵轴为对数刻度；图下方滑块可拖动或框选任意区间。
+        </div>
+        <div>
+          <b className="text-foreground">数据来源与口径边界</b>：PE_TTM 来自 Betalpha 倍发金融数据库（2005-04-08
+          起；未配置 BETALPHA_API_KEY 时回退中证指数官网 2011-06-28 起），5/10/30
+          年国债来自东方财富数据中心，沪深300收盘来自中证指数官网。每日 17:05 自动刷新，也可点「刷新」手动更新。本页只呈现统计事实，不构成方向判断或投资建议。
+        </div>
+      </div>
+    </div>
+  ) : null
+
+  if (q.isLoading) {
+    return (
+      <section className="rounded-lg border border-border bg-surface p-4">
+        {header}
+        {helpPanel}
+        <div className="h-[100px] grid place-items-center">
+          <Loader2 className="h-5 w-5 animate-spin text-accent" />
+        </div>
+      </section>
+    )
+  }
+  if (q.isError || !q.data) {
+    return (
+      <section className="rounded-lg border border-dashed border-border bg-surface p-4">
+        {header}
+        {helpPanel}
+        <p className="mt-2 text-xs text-muted">
+          股债利差数据尚未生成 — 点击「刷新」抓取 (每日 17:05 也会自动更新)。
+        </p>
+      </section>
+    )
+  }
+
+  const d = q.data
+  const cur = d.current
+  const st = d.stats
+  const counts = d.signal_counts
+  const pct = cur.percentile
+  const fmtDays = (v: number) => (Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1))
+
+  return (
+    <section className="rounded-lg border border-border bg-surface p-4">
+      {header}
+      {helpPanel}
+      <div className="mt-3 space-y-2">
+        <div className="grid grid-cols-1 gap-2 xl:grid-cols-[minmax(210px,1.5fr)_repeat(3,minmax(190px,1fr))_auto] xl:items-center">
+          <label className="flex items-center gap-2 text-xs">
+            <span className="whitespace-nowrap text-muted">利差口径</span>
+            <select
+              value={params.tenor}
+              onChange={(e) => updateParam('tenor', e.target.value as MarketSpreadTenor)}
+              className={selectCls}
+              style={{ colorScheme: theme }}
+            >
+              {SPREAD_TENOR_OPTIONS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <SpreadSlider
+            label="信号：利差上穿"
+            value={params.threshold}
+            min={3}
+            max={10}
+            step={0.1}
+            valueText={`${params.threshold.toFixed(1)}%`}
+            onChange={(v) => updateParam('threshold', v)}
+          />
+          <SpreadSlider
+            label="再次触发所需回撤"
+            value={params.pullback}
+            min={0}
+            max={2}
+            step={0.1}
+            valueText={`${params.pullback.toFixed(1)} 个百分点`}
+            onChange={(v) => updateParam('pullback', v)}
+          />
+          <SpreadSlider
+            label="反转：从最低点涨幅达到"
+            value={params.reversal_pct}
+            min={5}
+            max={50}
+            step={1}
+            valueText={`${params.reversal_pct.toFixed(0)}%`}
+            onChange={(v) => updateParam('reversal_pct', v)}
+          />
+          <button
+            type="button"
+            onClick={() => setParams(SPREAD_DEFAULT_PARAMS)}
+            className="rounded-md border border-border px-2.5 py-1 text-xs text-muted hover:text-foreground"
+          >
+            恢复默认
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-2 xl:grid-cols-[minmax(210px,1.5fr)_minmax(150px,1fr)_minmax(190px,1fr)_minmax(190px,1fr)] xl:items-center">
+          <label className="flex items-center gap-2 text-xs">
+            <span className="whitespace-nowrap text-muted">信号来源</span>
+            <select
+              value={params.source}
+              onChange={(e) =>
+                updateParam('source', e.target.value as MarketSpreadSignalSource)
+              }
+              className={selectCls}
+              style={{ colorScheme: theme }}
+            >
+              {SPREAD_SOURCE_OPTIONS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-xs">
+            <span className="whitespace-nowrap text-muted">均值周期</span>
+            <select
+              value={String(params.mean_years)}
+              onChange={(e) => updateParam('mean_years', Number(e.target.value))}
+              className={selectCls}
+              style={{ colorScheme: theme }}
+            >
+              {SPREAD_MEAN_YEAR_OPTIONS.map((y) => (
+                <option key={y} value={String(y)}>
+                  {y} 年
+                </option>
+              ))}
+            </select>
+          </label>
+          <SpreadSlider
+            label="上轨：均线加"
+            value={params.upper_sigma}
+            min={0.5}
+            max={3}
+            step={0.1}
+            valueText={`${params.upper_sigma.toFixed(1)}σ`}
+            onChange={(v) => updateParam('upper_sigma', v)}
+          />
+          <SpreadSlider
+            label="下轨：均线减"
+            value={params.lower_sigma}
+            min={0.5}
+            max={3}
+            step={0.1}
+            valueText={`${params.lower_sigma.toFixed(1)}σ`}
+            onChange={(v) => updateParam('lower_sigma', v)}
+          />
+        </div>
+      </div>
+      <p className="mt-2 text-[11px] leading-relaxed text-muted">
+        上穿固定值 {counts.fixed_up} 次，上穿上轨 {counts.upper_band_up} 次，下穿下轨{' '}
+        {counts.lower_band_down} 次，同日合并，共 {counts.merged} 个信号日。σ
+        为所选周期的标准差，周期未满时不计轨道信号。各类信号独立计数，上穿后须回落至触发线下方、下穿后须回升至触发线上方，距离超过设定回撤才可再次触发。所有信号均统计后续见顶与反转。
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+        <div className="rounded-md border border-border px-3 py-2">
+          <div className="text-[11px] text-muted">最新利差（{cur.date}）</div>
+          <div className="mt-1 font-mono text-xl font-medium text-foreground">
+            {cur.erp == null ? '—' : `${cur.erp.toFixed(2)}%`}
+          </div>
+          <div className="mt-1 text-[11px] text-muted">
+            历史分位{' '}
+            <span className="font-mono text-foreground">
+              {pct == null ? '样本不足' : `${(pct * 100).toFixed(0)}%`}
+            </span>
+          </div>
+        </div>
+        <div className="rounded-md border border-border px-3 py-2">
+          <div className="text-[11px] text-muted">信号次数</div>
+          <div className="mt-1 font-mono text-xl font-medium text-foreground">
+            {st.signal_count} 次
+          </div>
+          <div className="mt-1 text-[11px] text-muted">
+            已反转 <span className="font-mono text-foreground">{st.reversed_count} 次</span>，共{' '}
+            <span className="font-mono text-foreground">{st.distinct_bottoms}</span> 个不同底部
+          </div>
+        </div>
+        <div className="rounded-md border border-border px-3 py-2">
+          <div className="text-[11px] text-muted">到见顶的中位数</div>
+          <div className="mt-1 font-mono text-xl font-medium text-foreground">
+            {st.days_to_peak ? `${fmtDays(st.days_to_peak.median)} 个交易日` : '—'}
+          </div>
+          <div className="mt-1 text-[11px] text-muted">
+            {st.days_to_peak
+              ? `最短 ${st.days_to_peak.min}，最长 ${st.days_to_peak.max}`
+              : '暂无信号'}
+          </div>
+        </div>
+        <div className="rounded-md border border-border px-3 py-2">
+          <div className="text-[11px] text-muted">信号后跌幅中位数</div>
+          <div className="mt-1 font-mono text-xl font-medium text-foreground">
+            {st.post_signal_drawdown
+              ? `${st.post_signal_drawdown.median.toFixed(1)}%`
+              : '—'}
+          </div>
+          <div className="mt-1 text-[11px] text-muted">
+            {st.post_signal_drawdown
+              ? `最深 ${st.post_signal_drawdown.deepest.toFixed(1)}%（仅已反转）`
+              : '暂无已反转信号'}
+          </div>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-xs font-medium text-foreground">指数与利差</h4>
+        <div className="flex flex-wrap items-center gap-1">
+          {SPREAD_RANGE_OPTIONS.map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setRange(key)}
+              className={`rounded border px-2 py-0.5 text-[11px] ${
+                range === key
+                  ? 'border-accent/40 bg-accent/10 text-accent'
+                  : 'border-transparent text-muted hover:text-foreground'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            onClick={() => setLogScale((v) => !v)}
+            className={`rounded border px-2 py-0.5 text-[11px] ${
+              logScale
+                ? 'border-accent/40 bg-accent/10 text-accent'
+                : 'border-transparent text-muted hover:text-foreground'
+            }`}
+          >
+            对数坐标
+          </button>
+        </div>
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+        <label className="flex items-center gap-1">
+          日期标注
+          <select
+            value={showDateLabels ? 'show' : 'hide'}
+            onChange={(e) => setShowDateLabels(e.target.value === 'show')}
+            className={selectCls}
+            style={{ colorScheme: theme }}
+          >
+            <option value="show">显示</option>
+            <option value="hide">隐藏</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-1">
+          隐藏标记
+          <select
+            value={showMarkers ? 'show' : 'hide'}
+            onChange={(e) => setShowMarkers(e.target.value === 'show')}
+            className={selectCls}
+            style={{ colorScheme: theme }}
+          >
+            <option value="show">显示</option>
+            <option value="hide">隐藏</option>
+          </select>
+        </label>
+        <span className="flex items-center gap-1">
+          <span className="inline-block h-0.5 w-4" style={{ background: '#e24b4a' }} />
+          盈利收益率利差
+        </span>
+        <span className="flex items-center gap-1">
+          <span
+            className="inline-block h-0.5 w-4"
+            style={{ background: theme === 'dark' ? '#e5e7eb' : '#475569' }}
+          />
+          均线
+        </span>
+        <span className="flex items-center gap-1">
+          <span
+            className="inline-block w-4 border-t border-dashed"
+            style={{ borderColor: '#f59e0b' }}
+          />
+          上轨（+{d.params.upper_sigma.toFixed(1)}σ）
+        </span>
+        <span className="flex items-center gap-1">
+          <span
+            className="inline-block w-4 border-t border-dashed"
+            style={{ borderColor: '#3b82f6' }}
+          />
+          下轨（-{d.params.lower_sigma.toFixed(1)}σ）
+        </span>
+      </div>
+      <div className="mt-2">
+        <SpreadChart
+          data={d}
+          range={range}
+          logScale={logScale}
+          showDateLabels={showDateLabels}
+          showMarkers={showMarkers}
+        />
+      </div>
+      {refreshErrors.length > 0 && (
+        <p className="mt-1.5 text-[10px] text-amber-600 dark:text-amber-400">
+          上次刷新提示：{refreshErrors.join('; ')}
+        </p>
+      )}
+      <p className="mt-1.5 text-[10px] text-muted">
+        全历史 {d.coverage.start} ~ {d.coverage.end} (n={d.coverage.rows}) · 分位 = 当前值在全历史有效样本中的严格小于占比 ·
+        到见顶 = 信号日至下一信号日之间利差最高点的交易日数 · 信号后跌幅仅统计已反转信号 · 只呈现统计事实, 不构成方向判断
+      </p>
+    </section>
+  )
+}
+
+
 /** 温度计单元格 — 红涨绿跌 + 极值加底色强调 (醒目)。 */
 function ThermoCell({ v, digits = 2, suffix = '%' }: { v: number | null; digits?: number; suffix?: string }) {
   if (v == null) return <td className="px-2 py-1.5 text-right font-mono text-muted">—</td>
@@ -811,6 +1702,9 @@ function Body({
 
       {/* ④ 风格罗盘 (v6, 替代大小盘比价) — 徽章行给结论, 归一图+比值副图给过程; 数据缺失静默不占版面 */}
       <StyleCompassSection />
+
+      {/* ⑤ 股债利差 (沪深300 ERP) — 盈利收益率口径 + 股息率口径, 独立 section */}
+      <EquityBondSpreadSection />
 
       {/* 文字态压缩为小卡 */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">

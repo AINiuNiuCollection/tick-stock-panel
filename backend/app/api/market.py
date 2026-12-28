@@ -40,6 +40,18 @@ from app.custom.market.breadth import (
     load_breadth as _load_breadth,
 )
 from app.custom.market.data import load_etf_daily, load_index_daily
+from app.custom.market.equity_bond_spread import (
+    SpreadRefreshBusyError,
+    build_analysis_payload,
+    build_spread_payload,
+    load_equity_bond_spread,
+)
+from app.custom.market.equity_bond_spread import (
+    load_fingerprint as _load_spread_fingerprint,
+)
+from app.custom.market.equity_bond_spread import (
+    refresh_equity_bond_spread as _refresh_equity_bond_spread,
+)
 from app.custom.market.event_series import series_from_dfs
 from app.custom.market.event_stats import aggregate, compute_events_stats
 from app.custom.market.fetcher import fetch_policy_drafts
@@ -823,6 +835,75 @@ def market_thermometer():
     回答"现在是什么市、钱在大票还是小票、趋势还是背离"。
     """
     return compute_thermometer(_data_root())
+
+
+# ---------------------------------------------------------------------------
+# 沪深300 股债利差 (ERP) — 盈利收益率口径 + 股息率口径
+# ---------------------------------------------------------------------------
+
+
+@router.get("/equity_bond_spread")
+def market_equity_bond_spread():
+    """沪深300 股债利差 — 全历史序列 + 当前值 + 5y/10y/全历史分位与均值±σ。
+
+    数据来自 data/research/equity_bond_spread.parquet (每日 17:05 刷新 / 手动刷新);
+    未生成时返回 404, 前端提示刷新。零预测性: 只给数值与分位事实。
+    """
+    df = load_equity_bond_spread(_data_root())
+    if df is None or df.is_empty():
+        raise HTTPException(
+            404,
+            "股债利差数据未生成 — 请先 POST /api/market/equity_bond_spread/refresh",
+        )
+    return build_spread_payload(df, _load_spread_fingerprint(_data_root()))
+
+
+@router.get("/equity_bond_spread/analysis")
+def market_equity_bond_spread_analysis(
+    tenor: str = Query("10y", pattern="^(5y|10y|30y)$", description="利差口径: 5y/10y/30y"),
+    threshold: float = Query(6.0, ge=0.0, le=20.0, description="固定值上穿阈值 (%)"),
+    pullback: float = Query(0.5, ge=0.0, le=5.0, description="再次触发所需回撤 (pp)"),
+    reversal_pct: float = Query(20.0, ge=1.0, le=100.0, description="反转涨幅阈值 (%)"),
+    mean_years: float = Query(2.5, ge=0.5, le=10.0, description="均值周期 (年)"),
+    upper_sigma: float = Query(2.0, ge=0.1, le=5.0, description="上轨 σ 倍数"),
+    lower_sigma: float = Query(2.0, ge=0.1, le=5.0, description="下轨 σ 倍数"),
+    source: str = Query("all", pattern="^(all|fixed|band)$", description="信号来源"),
+):
+    """参数化股债利差信号分析 — 纯函数计算, 参数变化时由前端防抖请求。"""
+    df = load_equity_bond_spread(_data_root())
+    if df is None or df.is_empty():
+        raise HTTPException(
+            404,
+            "股债利差数据未生成 — 请先 POST /api/market/equity_bond_spread/refresh",
+        )
+    try:
+        return build_analysis_payload(
+            df,
+            tenor=tenor,
+            threshold=threshold,
+            pullback=pullback,
+            reversal_pct=reversal_pct,
+            mean_years=mean_years,
+            upper_sigma=upper_sigma,
+            lower_sigma=lower_sigma,
+            source=source,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/equity_bond_spread/refresh")
+def market_equity_bond_spread_refresh():
+    """手动刷新股债利差数据 (与每日 17:05 定时任务同一函数, 进程内互斥)。
+
+    单源失败沿用旧文件对应列; 无任何可用数据时返回 502。
+    """
+    try:
+        return _refresh_equity_bond_spread(_data_root())
+    except SpreadRefreshBusyError as exc:
+        raise HTTPException(409, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(502, f"股债利差刷新失败: {exc}")
 
 
 # 情绪周期透出列 (regime_history 的交易员子集; 列缺失时自动跳过)

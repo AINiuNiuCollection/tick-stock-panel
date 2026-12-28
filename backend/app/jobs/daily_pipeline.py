@@ -1267,6 +1267,31 @@ def index_refresh_task(on_progress=None) -> dict:
     return {"index_daily_rows": rows}
 
 
+EQUITY_BOND_SPREAD_JOB_ID = "equity_bond_spread_refresh"
+
+
+def equity_bond_spread_refresh_task(on_progress=None) -> dict:
+    """沪深300 股债利差刷新 — 17:05 调度与手动刷新端点共用。
+
+    抓取 Betalpha 沪深300 PE_TTM 历史 (2005-04-08 起; 未配置 BETALPHA_API_KEY
+    时回退中证指数官网 2011 起) + 股息率快照、东财 5/10/30Y 国债收益率,
+    对齐落盘 data/research/equity_bond_spread.parquet; 单源失败沿用旧列不丢历史。
+    轻量外部抓取 (不写 kline 分区), 不占 _run_tracked 重任务槽; 软失败只记日志。
+    """
+    from app.custom.market.equity_bond_spread import refresh_equity_bond_spread
+
+    try:
+        res = refresh_equity_bond_spread(Path(settings.data_dir))
+        logger.info(
+            "scheduled equity bond spread refresh: as_of=%s rows=%s errors=%s",
+            res.get("as_of"), res.get("rows"), res.get("errors"),
+        )
+        return res
+    except Exception as e:  # noqa: BLE001
+        logger.warning("scheduled equity bond spread refresh failed (soft): %s", e)
+        return {"error": str(e)}
+
+
 def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOScheduler:
     """启动调度器。
 
@@ -1375,6 +1400,19 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
                             hour=17, minute=1,
                             timezone="Asia/Shanghai"),
         id="czsc_prewarm",
+        misfire_grace_time=3600,
+        replace_existing=True,
+    )
+
+    # 每日 17:05 沪深300 股债利差刷新 — 独立于指数日K同步 (17:00), 落盘 data/research/。
+    # 轻量外部抓取 (Betalpha PE/中证股息率快照 + 东财 5/10/30Y 国债), 不占 _run_tracked 重任务槽;
+    # 软失败不影响调度器主循环。与页面「刷新」按钮共用同一函数 + 进程内互斥锁。
+    scheduler.add_job(
+        equity_bond_spread_refresh_task,
+        trigger=CronTrigger(day_of_week="mon-fri",
+                            hour=17, minute=5,
+                            timezone="Asia/Shanghai"),
+        id=EQUITY_BOND_SPREAD_JOB_ID,
         misfire_grace_time=3600,
         replace_existing=True,
     )

@@ -2639,6 +2639,32 @@ export const api = {
     ),
   marketStyleCompass: (window = 250) =>
     request<MarketStyleCompassResponse>(`/api/market/style_compass?window=${window}`),
+  /** 沪深300 股债利差 (ERP) — quiet: 数据未生成时 404 由 section 显示刷新引导, 不弹 toast */
+  marketEquityBondSpread: () =>
+    request<MarketEquityBondSpreadResponse>('/api/market/equity_bond_spread', { quiet: true }),
+  marketEquityBondSpreadAnalysis: (params: MarketSpreadAnalysisParams) =>
+    request<MarketSpreadAnalysisResponse>(
+      `/api/market/equity_bond_spread/analysis?${new URLSearchParams({
+        tenor: params.tenor,
+        threshold: String(params.threshold),
+        pullback: String(params.pullback),
+        reversal_pct: String(params.reversal_pct),
+        mean_years: String(params.mean_years),
+        upper_sigma: String(params.upper_sigma),
+        lower_sigma: String(params.lower_sigma),
+        source: params.source,
+      }).toString()}`,
+      { quiet: true },
+    ),
+  marketEquityBondSpreadRefresh: () =>
+    request<{
+      as_of: string
+      rows: number
+      dp_start: string | null
+      dp_last: string | null
+      errors: string[]
+      fetched_at: string
+    }>('/api/market/equity_bond_spread/refresh', { method: 'POST', timeoutMs: 120_000 }),
   indexRefreshStatus: () =>
     request<{ running: boolean; active_job_id: string | null; last_finished: string | null }>(
       '/api/data/refresh_index_daily',
@@ -5000,6 +5026,177 @@ export interface MarketThermometerRow {
 export interface MarketThermometerResponse {
   as_of: string | null
   rows: MarketThermometerRow[]
+}
+
+/** 股债利差 (沪深300 ERP) — 单窗口统计: n/均值/标准差/10-90分位/末值分位 */
+export interface MarketSpreadStat {
+  n: number
+  start: string
+  end: string
+  mean: number
+  std: number
+  p10: number
+  p90: number
+  /** 末值在窗口内分位 (0-1, 严格小于占比); 样本 <2 时为 null */
+  percentile: number | null
+}
+
+export interface MarketSpreadWindowStats {
+  '5y': MarketSpreadStat | null
+  '10y': MarketSpreadStat | null
+  all: MarketSpreadStat | null
+}
+
+/** 股债利差当前值在 20 日布林带中的位置 (%B = (值 − 下轨)/(上轨 − 下轨)) */
+export interface MarketSpreadBollCurrent {
+  mid: number | null
+  upper: number | null
+  lower: number | null
+  pct_b: number | null
+}
+
+/** 股债利差 20 日布林带序列 (样本标准差 n-1, 前 19 点为 null) */
+export interface MarketSpreadBollSeries {
+  window: number
+  k: number
+  mid: (number | null)[]
+  upper: (number | null)[]
+  lower: (number | null)[]
+}
+
+export interface MarketEquityBondSpreadResponse {
+  as_of: string
+  current: {
+    date: string
+    pe_ttm: number | null
+    earnings_yield_pct: number | null
+    cn5y_pct: number | null
+    cn10y_pct: number | null
+    cn30y_pct: number | null
+    erp_pe_pp: number | null
+    erp_pe_5y_pp: number | null
+    erp_pe_30y_pp: number | null
+    dp_pct: number | null
+    erp_dp_pp: number | null
+    dp_date: string | null
+    hs300_close: number | null
+    hs300_date: string | null
+    boll: MarketSpreadBollCurrent | null
+  }
+  stats: {
+    erp_pe: MarketSpreadWindowStats
+    erp_dp: MarketSpreadWindowStats
+  }
+  series: {
+    dates: string[]
+    erp_pe: (number | null)[]
+    erp_pe_5y: (number | null)[]
+    erp_pe_30y: (number | null)[]
+    erp_dp: (number | null)[]
+    pe_ttm: (number | null)[]
+    earnings_yield_pct: (number | null)[]
+    cn5y_pct: (number | null)[]
+    cn10y_pct: (number | null)[]
+    cn30y_pct: (number | null)[]
+    dp_pct: (number | null)[]
+    hs300_close: (number | null)[]
+    boll: MarketSpreadBollSeries
+    ma: {
+      '20': (number | null)[]
+      '60': (number | null)[]
+      '250': (number | null)[]
+    }
+  }
+  coverage: {
+    rows: number
+    start: string
+    end: string
+    dp_start: string | null
+    dp_end: string | null
+    dp_rows: number
+    hs300_start: string | null
+    hs300_end: string | null
+    hs300_rows: number
+  }
+  sources: Record<string, string>
+  fetched_at: string | null
+  note: string | null
+}
+
+export type MarketSpreadTenor = '5y' | '10y' | '30y'
+export type MarketSpreadSignalSource = 'all' | 'fixed' | 'band'
+export type MarketSpreadSignalType = 'fixed_up' | 'upper_band_up' | 'lower_band_down'
+
+/** 股债利差信号分析 — 参数化请求 (默认值对齐设计图) */
+export interface MarketSpreadAnalysisParams {
+  tenor: MarketSpreadTenor
+  threshold: number
+  pullback: number
+  reversal_pct: number
+  mean_years: number
+  upper_sigma: number
+  lower_sigma: number
+  source: MarketSpreadSignalSource
+}
+
+export interface MarketSpreadSignal {
+  date: string
+  index: number
+  types: MarketSpreadSignalType[]
+  erp: number | null
+  peak_date: string | null
+  days_to_peak: number | null
+  bottom_date: string | null
+  reversed: boolean
+  reversal_date: string | null
+  drawdown_pct: number | null
+}
+
+export interface MarketSpreadAnalysisResponse {
+  as_of: string
+  coverage: {
+    start: string
+    end: string
+    rows: number
+    hs300_start: string | null
+    hs300_end: string | null
+    hs300_rows: number
+  }
+  params: MarketSpreadAnalysisParams & { tenor_label: string; window_days: number }
+  current: {
+    date: string
+    erp: number | null
+    percentile: number | null
+    pe_ttm: number | null
+    earnings_yield: number | null
+    yield: number | null
+    hs300_close: number | null
+  }
+  signal_counts: {
+    fixed_up: number
+    upper_band_up: number
+    lower_band_down: number
+    merged: number
+  }
+  stats: {
+    signal_count: number
+    reversed_count: number
+    distinct_bottoms: number
+    days_to_peak: { median: number; min: number; max: number } | null
+    post_signal_drawdown: { median: number; deepest: number } | null
+  }
+  series: {
+    dates: string[]
+    erp: (number | null)[]
+    mean: (number | null)[]
+    upper: (number | null)[]
+    lower: (number | null)[]
+    hs300_close: (number | null)[]
+    yield: (number | null)[]
+    pe_ttm: (number | null)[]
+    earnings_yield: (number | null)[]
+    signals: MarketSpreadSignal[]
+  }
 }
 
 export interface MarketSentimentRow {
