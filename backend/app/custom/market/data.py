@@ -13,6 +13,7 @@ from pathlib import Path
 import polars as pl
 
 from app.config import settings
+from app.parquet import scan_daily_parquet
 
 _PARTITION_RE = re.compile(r"^date=\d{4}-\d{2}-\d{2}$")
 
@@ -45,7 +46,8 @@ def _scan_raw(root: Path, symbol: str) -> pl.DataFrame:
     hit = _RAW_CACHE.get(key)
     if hit is not None and hit[0] == fingerprint:
         return hit[1]
-    df = pl.read_parquet(files)
+    # 实时 flush 分区带 quote_ts 列, 盘后批量分区不带; 用兼容扫描避免跨分区 schema 冲突
+    df = scan_daily_parquet(files, hive_schema={"date": pl.Date}).collect()
     out = df.filter(pl.col("symbol") == symbol).select(_COLUMNS).sort("date")
     _RAW_CACHE[key] = (fingerprint, out)
     return out

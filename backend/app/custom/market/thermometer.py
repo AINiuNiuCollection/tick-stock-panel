@@ -19,6 +19,8 @@ from pathlib import Path
 
 import polars as pl
 
+from app.parquet import scan_daily_parquet
+
 _PARTITION_RE = re.compile(r"^date=(\d{4}-\d{2}-\d{2})$")
 
 # 核心宽基: 大票→小票→成长/科创/北交, 覆盖交易员"钱在哪边"的完整光谱。
@@ -61,10 +63,7 @@ def load_multi_index_daily(
             files.append(f)
     if not files:
         return pl.DataFrame()
-    try:
-        df = pl.read_parquet(files, hive_partitioning=True)
-    except TypeError:  # 旧版 polars 无该参数
-        df = pl.read_parquet(files)
+    df = scan_daily_parquet(files, hive_schema={"date": pl.Date}).collect()
     if df["date"].dtype != pl.Date:
         df = df.with_columns(pl.col("date").str.to_date())
     return (

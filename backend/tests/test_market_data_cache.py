@@ -7,21 +7,22 @@ from app.config import settings
 from app.custom.market.data import load_index_daily
 
 
-def _write_partition(root, dt: date, symbol: str = "000001.SH", close: float = 100.0):
+def _write_partition(root, dt: date, symbol: str = "000001.SH", close: float = 100.0, quote_ts: int | None = None):
     d = root / "kline_index_daily" / f"date={dt.isoformat()}" / "part.parquet"
     d.parent.mkdir(parents=True, exist_ok=True)
-    pl.DataFrame(
-        {
-            "symbol": [symbol],
-            "date": [dt],
-            "open": [close],
-            "high": [close],
-            "low": [close],
-            "close": [close],
-            "volume": [1000.0],
-            "amount": [close * 1000],
-        }
-    ).write_parquet(d)
+    data = {
+        "symbol": [symbol],
+        "date": [dt],
+        "open": [close],
+        "high": [close],
+        "low": [close],
+        "close": [close],
+        "volume": [1000.0],
+        "amount": [close * 1000],
+    }
+    if quote_ts is not None:
+        data["quote_ts"] = [quote_ts]
+    pl.DataFrame(data).write_parquet(d)
 
 
 def test_new_partition_visible_after_cache(monkeypatch, tmp_path):
@@ -61,3 +62,14 @@ def test_empty_root_returns_empty(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     df = load_index_daily("000001.SH", date(1990, 1, 1), date(2100, 1, 1))
     assert df.is_empty()
+
+
+def test_mixed_quote_ts_partitions_tolerated(monkeypatch, tmp_path):
+    """盘后 8 列分区与实时 flush 带 quote_ts 分区混存时不应报 SchemaError。"""
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    _write_partition(tmp_path, date(2026, 12, 4), close=100.0)
+    _write_partition(tmp_path, date(2026, 12, 7), close=101.0, quote_ts=1783594800000)
+    df = load_index_daily("000001.SH", date(1990, 1, 1), date(2100, 1, 1))
+    assert df.height == 2
+    assert df.columns == ["symbol", "date", "open", "high", "low", "close", "volume", "amount"]
+    assert df["close"].to_list() == [100.0, 101.0]

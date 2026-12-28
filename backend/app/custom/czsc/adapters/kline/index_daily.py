@@ -21,6 +21,7 @@ from pathlib import Path
 import polars as pl
 
 from app.config import settings
+from app.parquet import scan_daily_parquet
 
 from .resample import resample_daily_frame
 
@@ -78,7 +79,7 @@ class IndexDailyKlineSource:
         if not files:
             return None
 
-        df = pl.read_parquet(files)
+        df = scan_daily_parquet(files, hive_schema={"date": pl.Date}).collect()
         df = df.filter(
             (pl.col("symbol") == symbol)
             & (pl.col("date") >= start)
