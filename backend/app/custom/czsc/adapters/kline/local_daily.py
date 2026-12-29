@@ -21,6 +21,7 @@ from pathlib import Path
 import polars as pl
 
 from app.config import settings
+from app.parquet import scan_enriched_parquet
 
 from ...eastmoney_fallback import _infer_suffix
 from ..indicators import attach_macd_from_pipeline
@@ -66,7 +67,8 @@ class LocalDailyKlineSource:
         if not files:
             return None
 
-        df = pl.read_parquet(files)
+        # 分区可能混存缺列/多列 schema, 用兼容扫描避免跨分区冲突
+        df = scan_enriched_parquet(files, hive_schema={"date": pl.Date}).collect()
         # 无后缀代码 (前端手输 600809) → 按沪/深/北规则推断后缀一并匹配,
         # 避免精确匹配落空后静默跳过本地源、全打网络源 (2026-11-26 修复)。
         symbols = [symbol]

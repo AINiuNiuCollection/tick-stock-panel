@@ -11,6 +11,7 @@ from typing import Any
 
 import polars as pl
 
+from app.parquet import scan_parquet_compat
 from app.services import preferences
 from app.services.ext_data import ExtConfig, ExtConfigStore
 from app.services.index_const import CORE_INDEX_NAMES as CORE_INDICES
@@ -227,7 +228,7 @@ class SectorMonitorService:
         if not files:
             return pl.DataFrame()
         try:
-            return pl.read_parquet(files)
+            return scan_parquet_compat(files).collect()
         except Exception:
             return pl.DataFrame()
 

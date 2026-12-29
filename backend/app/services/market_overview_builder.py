@@ -18,6 +18,7 @@ from typing import Any
 
 import polars as pl
 
+from app.parquet import scan_parquet_compat
 from app.services.ext_data import ExtConfig, ExtConfigStore
 from app.services.index_const import CORE_INDEX_NAMES, CORE_INDEX_SYMBOLS
 from app.services.screener import ScreenerService
@@ -179,10 +180,10 @@ def _read_ext_rows(data_dir, config: ExtConfig, dimension_field: str) -> list[di
     if not files:
         return []
     try:
-        df = pl.read_parquet(files, hive_partitioning=True)
+        df = scan_parquet_compat(files, hive_partitioning=True).collect()
     except TypeError:
         try:
-            df = pl.read_parquet(files)
+            df = scan_parquet_compat(files).collect()
         except Exception:  # noqa: BLE001
             return []
     except Exception:  # noqa: BLE001

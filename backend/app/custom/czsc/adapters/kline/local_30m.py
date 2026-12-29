@@ -29,6 +29,7 @@ from pathlib import Path
 import polars as pl
 
 from app.config import settings
+from app.parquet import scan_parquet_compat
 
 from .index_daily import INDEX_SYMBOLS
 
@@ -111,7 +112,8 @@ class Local30mKlineSource:
         if not files:
             return None
 
-        df = pl.read_parquet(files)
+        # 分区可能混存缺列/多列 schema, 用兼容扫描避免跨分区冲突
+        df = scan_parquet_compat(files).collect()
         df = df.filter(
             (pl.col("symbol") == symbol)
             & (pl.col("dt").dt.date() >= start)

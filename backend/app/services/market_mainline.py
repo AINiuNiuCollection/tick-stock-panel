@@ -21,6 +21,7 @@ from pathlib import Path
 
 import polars as pl
 
+from app.parquet import scan_enriched_parquet, scan_parquet_compat
 from app.services.fs_utils import atomic_write_parquet
 from app.services.rps_rotation import _load_concept_map_df
 
@@ -90,7 +91,7 @@ def load_risk_warning_symbols(data_dir: Path) -> frozenset[str]:
     inst_dir = data_dir / "instruments"
     if inst_dir.exists():
         try:
-            df = pl.read_parquet(inst_dir / "**" / "*.parquet").select(["symbol", "name"])
+            df = scan_parquet_compat(inst_dir / "**" / "*.parquet").collect().select(["symbol", "name"])
             st = df.filter(polars_is_risk_warning_name(pl.col("name")))
             syms = frozenset(s.upper() for s in st["symbol"].to_list())
         except Exception as e:
@@ -161,7 +162,7 @@ def compute_mainline_range(repo, data_dir: Path, start: date, end: date,
             return pl.DataFrame()
 
     limit_rows = (
-        pl.scan_parquet(enriched_dir / "**" / "*.parquet")
+        scan_enriched_parquet(enriched_dir / "**" / "*.parquet")
         .select(["date", "symbol", "consecutive_limit_ups", "amount"])
         .filter(
             (pl.col("date") >= start) & (pl.col("date") <= end)

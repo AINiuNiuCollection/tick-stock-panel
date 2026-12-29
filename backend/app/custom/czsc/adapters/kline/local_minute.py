@@ -43,6 +43,7 @@ from pathlib import Path
 import polars as pl
 
 from app.config import settings
+from app.parquet import scan_parquet_compat
 from app.tickflow.repository import replace_with_retry
 
 logger = logging.getLogger(__name__)
@@ -150,7 +151,8 @@ def _read_symbol_partitions(symbol: str, freq: str, start: date, end: date) -> p
     if not files:
         return pl.DataFrame()
 
-    df = pl.read_parquet(files)
+    # 分区可能混存缺列/多列 schema, 用兼容扫描避免跨分区冲突
+    df = scan_parquet_compat(files).collect()
     if df.is_empty() or "symbol" not in df.columns:
         return pl.DataFrame()
     df = df.filter(pl.col("symbol") == symbol)

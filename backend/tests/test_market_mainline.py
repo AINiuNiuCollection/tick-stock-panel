@@ -16,7 +16,10 @@ def _write_enriched(root, rows: list[dict]) -> None:
     for d, day_rows in by_date.items():
         part = enriched / f"date={d.isoformat()}" / "part.parquet"
         part.parent.mkdir(parents=True, exist_ok=True)
-        pl.DataFrame(day_rows).write_parquet(part)
+        df = pl.DataFrame(day_rows)
+        if "consecutive_limit_ups" in df.columns:
+            df = df.with_columns(pl.col("consecutive_limit_ups").cast(pl.UInt32))
+        df.write_parquet(part)
 
 
 def _fake_repo(tmp_path):

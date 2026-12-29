@@ -24,6 +24,8 @@ from pathlib import Path
 
 import polars as pl
 
+from app.parquet import scan_enriched_parquet
+
 logger = logging.getLogger(__name__)
 
 # ───────────────────────── 路径与读写 ─────────────────────────
@@ -190,7 +192,7 @@ def run_amv_batch(repo, start: date, end: date) -> pl.DataFrame:
         return pl.DataFrame()
 
     df = (
-        pl.scan_parquet(enriched_dir / "**" / "*.parquet")
+        scan_enriched_parquet(enriched_dir / "**" / "*.parquet")
         .filter((pl.col("date") >= start) & (pl.col("date") <= end))
         .select(["symbol", "date", "close", "volume"])
         .collect()

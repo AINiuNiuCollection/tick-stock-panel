@@ -33,7 +33,7 @@ from app.enriched_generation import (
     get_enriched_generation,
 )
 from app.market_time import cn_today
-from app.parquet import scan_enriched_parquet
+from app.parquet import scan_enriched_parquet, scan_parquet_compat
 from app.polars_guard import guarded_collect
 
 logger = logging.getLogger(__name__)
@@ -1123,7 +1123,7 @@ class KlineRepository:
     def _refresh_instruments(self) -> None:
         """加载 instruments 到内存。"""
         try:
-            df = guarded_collect(pl.scan_parquet(self._inst_glob), priority="background")
+            df = guarded_collect(scan_parquet_compat(self._inst_glob), priority="background")
             if not df.is_empty():
                 self._instruments_cache = df
                 self._name_map_cache = None
@@ -1134,7 +1134,7 @@ class KlineRepository:
     def _refresh_index_instruments(self) -> None:
         """加载指数 instruments 到内存。"""
         try:
-            df = guarded_collect(pl.scan_parquet(self._index_inst_glob), priority="background")
+            df = guarded_collect(scan_parquet_compat(self._index_inst_glob), priority="background")
             if not df.is_empty():
                 self._index_instruments_cache = df
                 self._index_symbol_set_cache = None
@@ -1147,7 +1147,7 @@ class KlineRepository:
         """加载 ETF instruments 到内存；兼容旧版 instruments_index 中的 ETF。"""
         parts: list[pl.DataFrame] = []
         try:
-            df = guarded_collect(pl.scan_parquet(self._etf_inst_glob), priority="background")
+            df = guarded_collect(scan_parquet_compat(self._etf_inst_glob), priority="background")
             if not df.is_empty():
                 parts.append(df)
         except Exception as e:  # noqa: BLE001
@@ -1606,7 +1606,7 @@ class KlineRepository:
         """分钟K查询 — Polars scan_parquet + predicate pushdown。"""
         try:
             return guarded_collect(
-                pl.scan_parquet(self._minute_glob_for(asset_type)).filter(
+                scan_parquet_compat(self._minute_glob_for(asset_type)).filter(
                     (pl.col("symbol") == symbol)
                     & (pl.col("datetime").dt.date() == trade_date)
                 ).sort("datetime")
@@ -1630,7 +1630,7 @@ class KlineRepository:
             return pl.DataFrame()
         try:
             return guarded_collect(
-                pl.scan_parquet(self._minute_glob_for(asset_type)).filter(
+                scan_parquet_compat(self._minute_glob_for(asset_type)).filter(
                     pl.col("symbol").is_in(symbols)
                     & (pl.col("datetime").dt.date() == trade_date)
                 ).sort(["symbol", "datetime"])
@@ -1654,7 +1654,7 @@ class KlineRepository:
         if not symbols:
             return pl.DataFrame()
         try:
-            lf = pl.scan_parquet(self._minute_glob_for(asset_type))
+            lf = scan_parquet_compat(self._minute_glob_for(asset_type))
             available = set(lf.collect_schema().names())
             select_cols = [c for c in ["symbol", "datetime", "open", "high", "low", "close", "volume", "amount"] if c in available]
             return guarded_collect(
@@ -1689,17 +1689,18 @@ class KlineRepository:
         """
         if not symbols or not dates:
             return pl.DataFrame()
-        base = self._etf_minute_glob.rsplit("/", 2)[0] if asset_type == "etf" else self._minute_glob.rsplit("/", 2)[0]
+        glob_path = Path(self._etf_minute_glob if asset_type == "etf" else self._minute_glob)
+        base = glob_path.parent.parent
         # 收集存在的分区文件路径, 避免对不存在的文件 scan 报错
         parts: list[str] = []
         for d in dates:
-            p = f"{base}/date={d.isoformat()}/part.parquet"
-            if Path(p).exists():
-                parts.append(p)
+            p = base / f"date={d.isoformat()}" / "part.parquet"
+            if p.exists():
+                parts.append(str(p))
         if not parts:
             return pl.DataFrame()
         try:
-            lf = pl.scan_parquet(parts)
+            lf = scan_parquet_compat(parts)
             available = set(lf.collect_schema().names())
             select_cols = [c for c in ["symbol", "datetime", "open", "high", "low", "close", "volume", "amount"] if c in available]
             return guarded_collect(

@@ -19,6 +19,8 @@ from pathlib import Path
 
 import polars as pl
 
+from app.parquet import scan_enriched_parquet
+
 RESEARCH_SUBDIR = "research"
 BREADTH_FNAME = "breadth_daily.parquet"
 FINGERPRINT_FNAME = "breadth_fingerprint.json"
@@ -72,7 +74,7 @@ def load_breadth(data_root: str | Path) -> pl.DataFrame | None:
 def compute_breadth(data_root: str | Path) -> pl.DataFrame:
     """全量重算逐日宽度序列并落盘 (parquet + 指纹)。"""
     edir = enriched_dir(data_root)
-    lf = pl.scan_parquet(str(edir / "date=*" / "*.parquet")).select(
+    lf = scan_enriched_parquet(str(edir / "date=*" / "*.parquet")).select(
         ["symbol", "date", "close", "amount"]
     )
     df = (
