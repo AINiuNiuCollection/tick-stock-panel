@@ -25,6 +25,7 @@ import {
   type MarketThermometerRow,
 } from '@/lib/api'
 import { useTheme } from '@/lib/theme'
+import ValuationTimingPanel from './ValuationTimingPanel'
 
 const UP_COLOR = '#e24b4a'
 const DN_COLOR = '#1d9e75'
@@ -1726,6 +1727,9 @@ function Body({
 
       {/* ⑤ 股债利差 (沪深300 ERP) — 盈利收益率口径 + 股息率口径, 独立 section */}
       <EquityBondSpreadSection />
+
+      {/* ⑥ 大盘高低点择时 — ERP 分位数 + 宽度/量能复合概率分 + 买卖信号 */}
+      <ValuationTimingPanel />
 
       {/* 文字态压缩为小卡 */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">

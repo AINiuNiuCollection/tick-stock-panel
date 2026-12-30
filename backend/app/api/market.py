@@ -892,6 +892,62 @@ def market_equity_bond_spread_analysis(
         raise HTTPException(400, str(exc))
 
 
+# ---------------------------------------------------------------------------
+# 大盘高低点择时 (valuation timing) — ERP 分位数 + 宽度/量能复合概率分
+# ---------------------------------------------------------------------------
+
+
+@router.get("/valuation_timing")
+def market_valuation_timing(
+    pctile_years: float = Query(5.0, ge=1.0, le=10.0, description="滚动分位窗口 (年)"),
+    bottom_threshold: float = Query(70.0, ge=50.0, le=95.0, description="底部分触发阈值"),
+    top_threshold: float = Query(70.0, ge=50.0, le=95.0, description="顶部分触发阈值"),
+    rearm_level: float = Query(50.0, ge=0.0, le=90.0, description="回落重武装水位"),
+    w_erp: float = Query(0.5, ge=0.0, le=1.0, description="ERP 分位权重"),
+    w_breadth: float = Query(0.3, ge=0.0, le=1.0, description="宽度因子权重"),
+    w_amount: float = Query(0.2, ge=0.0, le=1.0, description="量能确认权重"),
+):
+    """大盘高低点概率分与买卖信号 — 纯函数实时派生, 参数变化时由前端防抖请求。
+
+    底部分 = ERP 滚动分位 + 宽度恐慌 + 量能确认的加权合成 (0~100);
+    顶部分 = ERP 低分位 + 宽度亢奋加权合成。分数上穿阈值触发信号并输出
+    历史同分数前瞻胜率/收益分布 (无前视), 附 walk-forward 分段稳定性与参数网格。
+    """
+    spread_df = load_equity_bond_spread(_data_root())
+    if spread_df is None or spread_df.is_empty():
+        raise HTTPException(
+            404,
+            "股债利差数据未生成 — 请先 POST /api/market/equity_bond_spread/refresh",
+        )
+    try:
+        from app.custom.market import breadth as _breadth
+        from app.custom.market.valuation_timing import (
+            TimingParams,
+            build_valuation_timing_payload,
+        )
+
+        breadth_df = _breadth.load_breadth(_data_root())
+        if breadth_df is None:
+            parq = _breadth.breadth_path(_data_root())
+            breadth_df = pl.read_parquet(parq) if parq.is_file() else None
+        payload = build_valuation_timing_payload(
+            spread_df,
+            breadth_df,
+            TimingParams(
+                pctile_years=pctile_years,
+                bottom_threshold=bottom_threshold,
+                top_threshold=top_threshold,
+                rearm_level=rearm_level,
+                w_erp=w_erp,
+                w_breadth=w_breadth,
+                w_amount=w_amount,
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return payload
+
+
 @router.post("/equity_bond_spread/refresh")
 def market_equity_bond_spread_refresh():
     """手动刷新股债利差数据 (与每日 17:05 定时任务同一函数, 进程内互斥)。

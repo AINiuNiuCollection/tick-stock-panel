@@ -2684,6 +2684,17 @@ export const api = {
       }).toString()}`,
       { quiet: true },
     ),
+  marketValuationTiming: (params: ValuationTimingQuery = {}) => {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null) q.set(k, String(v))
+    }
+    const qs = q.toString()
+    return request<ValuationTimingResponse>(
+      `/api/market/valuation_timing${qs ? `?${qs}` : ''}`,
+      { quiet: true },
+    )
+  },
   marketEquityBondSpreadRefresh: () =>
     request<{
       as_of: string
@@ -5225,6 +5236,103 @@ export interface MarketSpreadAnalysisResponse {
     earnings_yield: (number | null)[]
     signals: MarketSpreadSignal[]
   }
+}
+
+// ---------------------------------------------------------------------------
+// 大盘高低点择时 (valuation timing) — ERP 分位数 + 宽度/量能复合概率分
+// ---------------------------------------------------------------------------
+
+/** 择时参数 (后端 Query 透传, 权重之和必须为 1) */
+export interface ValuationTimingParams {
+  pctile_years: number
+  bottom_threshold: number
+  top_threshold: number
+  rearm_level: number
+  w_erp: number
+  w_breadth: number
+  w_amount: number
+  horizons: number[]
+}
+
+/** 单个信号的前瞻快照 (样本不足 horizon 的 60% 时整体缺失) */
+export interface ValuationFwdSnapshot {
+  horizon: number
+  ret_pct: number | null
+  min_pct: number
+  max_pct: number
+}
+
+export interface ValuationTimingSignal {
+  date: string
+  index: number
+  direction: 'bottom' | 'top'
+  score: number
+  erp_pct?: number
+  breadth_pct?: number | null
+  amount_pct?: number | null
+  fwd: Record<string, ValuationFwdSnapshot>
+}
+
+export interface ValuationFwdSummary {
+  n: number
+  win_rate?: number
+  win_ci95?: [number, number]
+  mean_ret_pct?: number
+  median_ret_pct?: number
+  p10_ret_pct?: number
+  p90_ret_pct?: number
+  mean_min_pct?: number
+}
+
+/** 历史同分数桶 (10 分一档) — 分数与胜率单调性证据 */
+export interface ValuationScoreBucket {
+  n_days: number
+  [horizon: string]: number | { n: number; win_rate: number; mean_ret_pct: number } | undefined
+}
+
+export interface ValuationTimingResponse {
+  as_of: string
+  n_days: number
+  params: ValuationTimingParams
+  current: {
+    date: string
+    bottom_score: number
+    top_score: number
+    erp: number
+    erp_pct: number | null
+    breadth_pct: number | null
+    amount_pct: number | null
+    hs300_close: number | null
+    breadth_available: boolean
+  }
+  bottom_signals: ValuationTimingSignal[]
+  top_signals: ValuationTimingSignal[]
+  signal_stats: { bottom: Record<string, ValuationFwdSummary>; top: Record<string, ValuationFwdSummary> }
+  score_buckets: { bottom: Record<string, ValuationScoreBucket> }
+  walk_forward: {
+    start: string
+    end: string
+    signals: number
+    win_rate_250d: number | null
+    mean_ret_250d: number | null
+  }[]
+  robustness_grid: {
+    pctile_years: number
+    threshold: number
+    signals: number
+    win_rate_250d: number | null
+    mean_ret_250d: number | null
+  }[]
+}
+
+export interface ValuationTimingQuery {
+  pctile_years?: number
+  bottom_threshold?: number
+  top_threshold?: number
+  rearm_level?: number
+  w_erp?: number
+  w_breadth?: number
+  w_amount?: number
 }
 
 export interface MarketSentimentRow {
