@@ -233,3 +233,28 @@ class TestPayload:
         for s in payload["top_signals"]:
             assert s["direction"] == "top"
             assert s["score"] >= 70.0
+
+    def test_strong_signal_tier(self):
+        """强信号双档: strong 标记 = ERP 分位到位; strong_stats 只含强信号子集。"""
+        spread, b = _make_frames(1200)
+        lvl = 0.7
+        payload = vt.build_valuation_timing_payload(
+            spread, b, vt.TimingParams(pctile_years=1.0, strong_erp_level=lvl)
+        )
+        assert "strong_stats" in payload
+        for s in payload["bottom_signals"]:
+            assert isinstance(s["strong"], bool)
+            assert s["strong"] == (s["erp_pct"] >= lvl)
+        for s in payload["top_signals"]:
+            assert isinstance(s["strong"], bool)
+            assert s["strong"] == (s["erp_pct"] <= 1.0 - lvl)
+        # strong_stats 是全部信号统计的子集: n 不超过对应 signal_stats
+        for d in ("bottom", "top"):
+            for h in ("60", "120", "250"):
+                assert payload["strong_stats"][d][h]["n"] <= payload["signal_stats"][d][h]["n"]
+
+    def test_strong_erp_level_validation(self):
+        with pytest.raises(ValueError, match="strong_erp_level"):
+            vt.TimingParams(strong_erp_level=0.3)
+        with pytest.raises(ValueError, match="strong_erp_level"):
+            vt.TimingParams(strong_erp_level=0.99)

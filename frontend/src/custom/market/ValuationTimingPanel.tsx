@@ -185,6 +185,14 @@ function SignalTable({ signals, threshold }: { signals: ValuationTimingSignal[];
                   ) : (
                     <span className="text-red-600 dark:text-red-400">顶部</span>
                   )}
+                  {s.strong && (
+                    <span
+                      className="ml-1 rounded bg-accent/15 px-1 py-0.5 text-[9px] font-medium text-accent"
+                      title={`强信号档: ERP 分位 ${(s.erp_pct != null ? s.erp_pct * 100 : 0).toFixed(0)}% 到位`}
+                    >
+                      强
+                    </span>
+                  )}
                 </td>
                 <td className={`px-2 py-1.5 font-mono ${scoreTone(s.score, threshold)}`}>{s.score.toFixed(1)}</td>
                 {!f250?.ret_pct && f250 ? (
@@ -237,6 +245,8 @@ export default function ValuationTimingPanel() {
   const cur = d?.current
   const bottom250 = d?.signal_stats.bottom['250']
   const top250 = d?.signal_stats.top['250']
+  const bottomStrong250 = d?.strong_stats.bottom['250']
+  const topStrong250 = d?.strong_stats.top['250']
 
   const statLine = (
     s: { n?: number; win_rate?: number; win_ci95?: [number, number]; mean_ret_pct?: number } | undefined,
@@ -298,6 +308,8 @@ export default function ValuationTimingPanel() {
             <div>
               <b className="text-foreground">前瞻统计</b>：信号时刻输出未来 60/120/250 日收益分布与胜率95%置信区间
               (独立信号计数, 非重叠天数) — 区别于利差 section 的事后反转统计。
+              <b className="text-foreground">强信号档</b>：复合分达标且 ERP 分位到位 (底部≥{p?.strong_erp_level != null ? (p.strong_erp_level * 100).toFixed(0) : 70}% / 顶部≤{p?.strong_erp_level != null ? ((1 - p.strong_erp_level) * 100).toFixed(0) : 30}%) —
+              弱 ERP 触发的复合信号 (如 2021-07 erp 分位仅 51%) 历史上显著拉低整体胜率, 强档单独统计供分层决策。
             </div>
             <div>
               <b className="text-foreground">walk-forward</b>：按 2 年切段检验各时段信号胜率 —
@@ -407,6 +419,10 @@ export default function ValuationTimingPanel() {
                 <div className="mb-1.5 font-medium text-foreground">信号前瞻汇总 (250 日)</div>
                 <p className="font-mono text-[11px] text-secondary">{statLine(bottom250, '底部信号')}</p>
                 <p className="mt-1 font-mono text-[11px] text-secondary">{statLine(top250, '顶部信号')}</p>
+                <div className="mt-1.5 border-t border-border/40 pt-1.5" title={`强信号 = 复合分达标且 ERP 分位到位 (底部 ≥${p ? (p.strong_erp_level * 100).toFixed(0) : 70}% / 顶部 ≤${p ? ((1 - p.strong_erp_level) * 100).toFixed(0) : 30}%) — 弱 ERP 触发的信号历史上显著拉低胜率`}>
+                  <p className="font-mono text-[11px] text-accent">{statLine(bottomStrong250, '底部·强信号')}</p>
+                  <p className="mt-1 font-mono text-[11px] text-accent">{statLine(topStrong250, '顶部·强信号')}</p>
+                </div>
               </div>
               <div className="flex-1">
                 <div className="mb-1 flex items-center justify-between text-xs">

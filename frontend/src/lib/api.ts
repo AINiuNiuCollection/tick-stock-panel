@@ -5251,6 +5251,7 @@ export interface ValuationTimingParams {
   w_erp: number
   w_breadth: number
   w_amount: number
+  strong_erp_level: number
   horizons: number[]
 }
 
@@ -5267,6 +5268,7 @@ export interface ValuationTimingSignal {
   index: number
   direction: 'bottom' | 'top'
   score: number
+  strong?: boolean
   erp_pct?: number
   breadth_pct?: number | null
   amount_pct?: number | null
@@ -5308,6 +5310,7 @@ export interface ValuationTimingResponse {
   bottom_signals: ValuationTimingSignal[]
   top_signals: ValuationTimingSignal[]
   signal_stats: { bottom: Record<string, ValuationFwdSummary>; top: Record<string, ValuationFwdSummary> }
+  strong_stats: { bottom: Record<string, ValuationFwdSummary>; top: Record<string, ValuationFwdSummary> }
   score_buckets: { bottom: Record<string, ValuationScoreBucket> }
   walk_forward: {
     start: string
@@ -5333,6 +5336,7 @@ export interface ValuationTimingQuery {
   w_erp?: number
   w_breadth?: number
   w_amount?: number
+  strong_erp_level?: number
 }
 
 export interface MarketSentimentRow {

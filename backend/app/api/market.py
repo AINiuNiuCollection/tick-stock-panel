@@ -906,6 +906,7 @@ def market_valuation_timing(
     w_erp: float = Query(0.5, ge=0.0, le=1.0, description="ERP 分位权重"),
     w_breadth: float = Query(0.3, ge=0.0, le=1.0, description="宽度因子权重"),
     w_amount: float = Query(0.2, ge=0.0, le=1.0, description="量能确认权重"),
+    strong_erp_level: float = Query(0.7, ge=0.5, le=0.95, description="强信号档: 底部 ERP 分位≥此值 / 顶部 ≤1−此值"),
 ):
     """大盘高低点概率分与买卖信号 — 纯函数实时派生, 参数变化时由前端防抖请求。
 
@@ -941,6 +942,7 @@ def market_valuation_timing(
                 w_erp=w_erp,
                 w_breadth=w_breadth,
                 w_amount=w_amount,
+                strong_erp_level=strong_erp_level,
             ),
         )
     except ValueError as exc:

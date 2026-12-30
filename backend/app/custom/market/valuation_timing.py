@@ -50,6 +50,7 @@ class TimingParams:
     w_erp: float = 0.5  # 底/顶部分中 ERP 分位权重
     w_breadth: float = 0.3  # 宽度因子权重
     w_amount: float = 0.2  # 量能确认权重 (仅底部分)
+    strong_erp_level: float = 0.7  # 强信号档: 底部 ERP 分位≥此值 / 顶部 ≤1−此值
     horizons: tuple[int, ...] = field(default_factory=lambda: DEFAULT_HORIZONS)
 
     def __post_init__(self) -> None:
@@ -60,6 +61,8 @@ class TimingParams:
             raise ValueError("rearm_level 必须在 (0, threshold) 区间")
         if self.pctile_years <= 0:
             raise ValueError("pctile_years 必须为正")
+        if not (0.5 <= self.strong_erp_level <= 0.95):
+            raise ValueError("strong_erp_level 必须在 [0.5, 0.95] 区间")
 
     @property
     def window(self) -> int:
@@ -74,6 +77,7 @@ class TimingParams:
             "w_erp": self.w_erp,
             "w_breadth": self.w_breadth,
             "w_amount": self.w_amount,
+            "strong_erp_level": self.strong_erp_level,
             "horizons": list(self.horizons),
         }
 
@@ -492,16 +496,35 @@ def build_valuation_timing_payload(
         "breadth_available": breadth_df is not None and not breadth_df.is_empty(),
     }
 
-    # 信号明细附读数
+    # 信号明细附读数; 强信号 = 复合分达标且 ERP 分位到位 (双档: 普通/强)
+    # 弱 ERP 触发的复合分 (如 2021-07 erp_pct 0.51) 历史上显著拖低胜率, 强档单独统计
+    lvl = params.strong_erp_level
+    b_strong_idx = [
+        i
+        for i in b_idx
+        if scored["erp_pct"][i] == scored["erp_pct"][i] and scored["erp_pct"][i] >= lvl
+    ]
+    t_strong_idx = [
+        i
+        for i in t_idx
+        if scored["erp_pct"][i] == scored["erp_pct"][i] and scored["erp_pct"][i] <= 1.0 - lvl
+    ]
+    b_strong_set, t_strong_set = set(b_strong_idx), set(t_strong_idx)
     for sig, i in zip(b_signals, b_idx):
         sig["score"] = round(bottom_scores[i], 1)
         sig["direction"] = "bottom"
+        sig["strong"] = i in b_strong_set
         sig["erp_pct"] = round(scored["erp_pct"][i], 4)
         sig["breadth_pct"] = round(scored["breadth_pct"][i], 4) if scored["breadth_pct"][i] == scored["breadth_pct"][i] else None
         sig["amount_pct"] = round(scored["amount_pct"][i], 4) if scored["amount_pct"][i] == scored["amount_pct"][i] else None
     for sig, i in zip(t_signals, t_idx):
         sig["score"] = round(top_scores[i], 1)
         sig["direction"] = "top"
+        sig["strong"] = i in t_strong_set
+        sig["erp_pct"] = round(scored["erp_pct"][i], 4)
+
+    _, b_strong_summary = signal_forward_stats(dates, close, b_strong_idx, params.horizons)
+    _, t_strong_summary = signal_forward_stats(dates, close, t_strong_idx, params.horizons)
 
     return {
         "as_of": dates[last].isoformat(),
@@ -511,6 +534,7 @@ def build_valuation_timing_payload(
         "bottom_signals": b_signals,
         "top_signals": t_signals,
         "signal_stats": {"bottom": b_summary, "top": t_summary},
+        "strong_stats": {"bottom": b_strong_summary, "top": t_strong_summary},
         "score_buckets": {
             "bottom": score_bucket_stats(close, bottom_scores, params.horizons),
         },
