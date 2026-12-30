@@ -1190,8 +1190,8 @@ function EquityBondSpreadSection() {
           各信号信号后最低点日期去重后的数量。
         </div>
         <div>
-          <b className="text-foreground">到见顶的中位数</b>：到见顶指「利差见顶」——信号日到下一个信号日（不含）之间利差最高点所在日
-          （最后一个信号取至数据末日）的交易日数；展示中位数与最短/最长。
+          <b className="text-foreground">到见顶的中位数</b>：到见顶指「利差见顶」——信号日到本轮反转确认日（未反转则取至数据末日）
+          之间利差最高点所在日的交易日数；展示中位数与最短/最长。
         </div>
         <div>
           <b className="text-foreground">信号后跌幅中位数</b>：信号日收盘至信号后最低点收盘的跌幅（%），仅统计已反转信号；展示中位数与最深值。
@@ -1508,7 +1508,7 @@ function EquityBondSpreadSection() {
       )}
       <p className="mt-1.5 text-[10px] text-muted">
         全历史 {d.coverage.start} ~ {d.coverage.end} (n={d.coverage.rows}) · 分位 = 当前值在全历史有效样本中的严格小于占比 ·
-        到见顶 = 信号日至下一信号日之间利差最高点的交易日数 · 信号后跌幅仅统计已反转信号 · 只呈现统计事实, 不构成方向判断
+        到见顶 = 信号日至本轮反转确认日之间利差最高点的交易日数 · 信号后跌幅仅统计已反转信号 · 只呈现统计事实, 不构成方向判断
       </p>
     </section>
   )

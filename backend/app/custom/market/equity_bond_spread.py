@@ -1261,28 +1261,14 @@ def _signal_outcomes(
 ) -> list[dict]:
     """逐信号计算: 到利差见顶、指数最低点、是否反转、信号后跌幅。
 
-    到见顶: 信号日 → 下一个信号日 (不含) 之间利差最大值所在日; 最后一个信号取至数据末日。
+    到见顶: 信号日 → 本轮反转确认日 (未反转取至数据末日) 之间利差最大值所在日。
     反转:   信号后指数先创最低点, 自该最低点收盘涨幅 ≥ reversal_pct 视为已反转。
     跌幅:   信号日收盘 → 信号后最低点收盘 (仅已反转信号参与统计)。
     """
     out: list[dict] = []
     n = len(dates)
-    for k, sig in enumerate(signals):
+    for sig in signals:
         i = int(sig["index"])
-        next_i = int(signals[k + 1]["index"]) if k + 1 < len(signals) else n
-        end = max(i + 1, min(next_i, n))
-
-        peak_idx: int | None = None
-        peak_val: float | None = None
-        for j in range(i, end):
-            v = erp[j]
-            if v is None:
-                continue
-            if peak_val is None or float(v) > peak_val:
-                peak_val = float(v)
-                peak_idx = j
-        days_to_peak = (peak_idx - i) if peak_idx is not None else None
-
         base_idx: int | None = None
         for j in range(i, n):
             if close[j] is not None:
@@ -1311,6 +1297,19 @@ def _signal_outcomes(
             bottom_idx = min_idx
             if base_close > 0:
                 drawdown = (min_close / base_close - 1.0) * 100.0
+
+        # 见顶窗口覆盖本轮完整周期 (至反转确认日/数据末日), 不被后续信号截断
+        cycle_end = reversal_idx if reversal_idx is not None else n - 1
+        peak_idx: int | None = None
+        peak_val: float | None = None
+        for j in range(i, max(i + 1, cycle_end + 1)):
+            v = erp[j]
+            if v is None:
+                continue
+            if peak_val is None or float(v) > peak_val:
+                peak_val = float(v)
+                peak_idx = j
+        days_to_peak = (peak_idx - i) if peak_idx is not None else None
 
         out.append(
             {

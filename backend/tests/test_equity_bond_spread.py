@@ -628,7 +628,7 @@ class TestSignalOutcomes:
         assert out["bottom_date"] == dates[2].isoformat()
         assert out["drawdown_pct"] == -10.0
 
-    def test_peak_window_ends_at_next_signal(self):
+    def test_peak_window_not_truncated_by_next_signal(self):
         dates = self._dates(6)
         erp = [6.0, 6.1, 6.5, 6.2, 6.8, 6.0]
         close = [100.0] * 6
@@ -637,7 +637,9 @@ class TestSignalOutcomes:
             {"index": 3, "types": ["fixed_up"]},
         ]
         out = ebs._signal_outcomes(dates, erp, close, sigs, 20.0)
-        assert out[0]["days_to_peak"] == 2
+        # 未反转: 见顶窗口取至数据末日, 不被下一个信号日截断
+        assert out[0]["days_to_peak"] == 4
+        assert out[0]["peak_date"] == dates[4].isoformat()
         assert out[1]["days_to_peak"] == 1
 
 
